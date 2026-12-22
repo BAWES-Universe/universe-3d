@@ -59,8 +59,11 @@ for the intended environment before enabling it; do not copy test values.
 | `maxSessionsPerMember` | Live session bound for a single account in a room | Integer from 1 to 16 |
 
 The four capacity bounds apply separately to account holders and to public guests,
-so a crowd of guests never uses up the room for account holders. The combined
-worst case is twice each value.
+so guests never use up account holders' conversation capacity. The combined worst
+case is twice each value. The bounds limit who can converse, not who can enter:
+a person beyond them still joins the room, without nearby text, voice or video
+until space frees. Arrival placement is a separate rule that everyone shares, so
+a guest can still occupy the position an account holder would arrive at.
 
 The existing authority validator additionally bounds each finite numeric input by
 `Number.MAX_SAFE_INTEGER` and requires

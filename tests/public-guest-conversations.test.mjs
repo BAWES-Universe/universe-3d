@@ -1,5 +1,5 @@
 import test from 'node:test';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -80,15 +80,43 @@ test('A guest and registered person join/leave real authorized media and fence o
  unprivileged(f,a.user.id);
 });
 
-test('A full house of guests never keeps an account holder out, and conversation stays available',async t=>{
+test('Full conversation capacity never refuses entry, guests never use up account holders\' share, and freed space is reused',async t=>{
  const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),guests=[await guest(f),await guest(f),await guest(f)].map(g=>({g,call:as(f,g.cookie)}));
  for(const {call} of guests.slice(0,2))assert.equal((await call('/api/rooms/commons/join','POST',{})).status,200);
- const refused=await guests[2].call('/api/rooms/commons/join','POST',{});assert.equal(refused.status,429);assert.equal(refused.data.code,'PROXIMITY_CAPACITY');
+ const extra=await guests[2].call('/api/rooms/commons/join','POST',{});assert.equal(extra.status,200,extra.text);
+ const full=(await guests[2].call('/api/media')).data;assert.equal(full.context.label,'Conversations full');assert.equal(full.enabled,false);assert.equal(full.peers.length,0);
+ const es=await events(t,f,guests[2].g);assert.equal((await context(guests[2].call,es)).canSend,false);
  const signed=await owner(f),o=as(f,signed.cookie);
  // Same full room, then a different room beyond the guests' own room bound.
  for(const room of ['commons','private']){const joined=await o(`/api/rooms/${room}/join`,'POST',{});assert.equal(joined.status,200,joined.text);}
  assert.equal((await o('/api/rooms/commons/join','POST',{})).status,200);
  const stream=await events(t,f,guests[0].g),p=await context(guests[0].call,stream);assert.equal(p.available,true);assert.equal(p.canSend,true);
+ assert.equal((await o('/api/media')).data.context.kind,'proximity');
+ assert.equal((await guests[1].call('/api/rooms/commons/leave','POST',{})).status,200);
+ assert.equal((await guests[2].call('/api/media')).data.context.kind,'proximity');
+});
+
+test('Account holders beyond every conversation bound still enter any room',async t=>{
+ const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),people=[];
+ for(let i=0;i<4;i++){const token=randomBytes(32).toString('base64url'),user=f.app.store.createUser(`Resident ${i}`,0);f.app.store.run('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',createHash('sha256').update(token).digest('hex'),user.id,Date.now()+3600000);people.push(as(f,`universe_session=${token}`));}
+ for(const[i,room]of['commons','commons','commons','studio'].entries()){const joined=await people[i](`/api/rooms/${room}/join`,'POST',{});assert.equal(joined.status,200,joined.text);}
+ const labels=[];for(const call of people)labels.push((await call('/api/media')).data.context.kind);assert.deepEqual(labels,['proximity','proximity','none','none']);
+});
+
+test('A late guest renewal under a short conversation lease never clears the room',async t=>{
+ const f=await fixture(t,{proximity:{membershipCeiling:2,memberTtlMs:20000,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),guests=[];
+ for(let i=0;i<5;i++){const g=await guest(f);guests.push({g,call:as(f,g.cookie)});}
+ const signed=await owner(f),o=as(f,signed.cookie),arrivals=[];
+ for(const {call} of guests.slice(0,2)){const joined=await call('/api/rooms/commons/join','POST',{});assert.equal(joined.status,200);arrivals.push(joined.data.arrival);}
+ f.advance(20001);
+ // Two replacements and the owner fill the combined model before the first two renew.
+ for(const {call} of guests.slice(2,4))assert.equal((await call('/api/rooms/commons/join','POST',{})).status,200);
+ assert.equal((await o('/api/rooms/commons/join','POST',{})).status,200);
+ const media=(await o('/api/media')).data;assert.equal((await o('/api/media/state','POST',{roomId:'commons',memberId:media.proximityMembership.memberId,enabled:true})).status,200);
+ for(const[i,{call}]of guests.slice(0,2).entries())assert.equal((await call('/api/presence','POST',movement('commons',arrivals[i]))).status,200);
+ const after=(await o('/api/media')).data;assert.equal(after.enabled,true);assert.equal(after.proximityMembership.memberId,media.proximityMembership.memberId);
+ for(const {call} of guests.slice(2,4))assert.equal((await call('/api/media')).data.context.kind,'proximity');
+ for(const {call} of guests.slice(0,2))assert.equal((await call('/api/media')).data.context.label,'Conversations full');
 });
 
 test('Guest leave/rejoin and SSE reconnect reject old text envelopes without replaying history',async t=>{
