@@ -65,10 +65,11 @@ so guests never use up account holders' conversation capacity. The combined wors
 case is twice each value. The bounds limit who can converse, not who can enter:
 a person beyond them still joins the room, without nearby text, voice or video
 until space frees. The same applies to someone standing beyond
-`coordinateLimitWorld`: only that person loses nearby conversation, and only while
-they stay there. Set the limit at least as wide as the rooms people can walk in.
-Arrival placement is a separate rule that everyone shares, so
-a guest can still occupy the position an account holder would arrive at.
+`coordinateLimitWorld`: for that person it works like a quiet area while they
+stay there. They keep their own media consent, and nobody else is affected. Set
+the limit at least as wide as the rooms people can walk in. Arrival placement is
+a separate rule that everyone shares, so a guest can still occupy the position an
+account holder would arrive at.
 
 The existing authority validator additionally bounds each finite numeric input by
 `Number.MAX_SAFE_INTEGER` and requires

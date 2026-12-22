@@ -139,11 +139,11 @@ Real local HTTP/SQLite/SSE checks at 6, 20 and 50 accounts show that Nearby adds
 
 The isolated exact-source aggregate passes 952 CPU/API checks with the same one historical skip. Syntax, build, package startup/static files and Dockerfile-copy reconstruction pass. Final integrated Nearby browser regression passes all 11 module-native and 7 actual-shell scenarios, including doubled-text native touch. The frontend bundle is unchanged. This refresh correction was published as `71800a575aec7113c3de3de9c3f4003cf8d1c72c` and passed all ten exact-head CI jobs.
 
-Baseline `70aa4377cbaf913d6f20270f1e96f19f3c3b8f77` passed all ten remote CI jobs. Optional membership/text remain off unless explicitly configured; no live values or credentials changed.
+Baseline `70aa4377cbaf913d6f20270f1e96f19f3c3b8f77` passed all ten remote CI jobs. At that baseline, optional membership/text were off unless explicitly configured; no live values or credentials changed.
 
 ## Prior increment: explicit optional process configuration
 
-The standard entry point can now read `UNIVERSE_PROXIMITY_CONFIG`. Explicit off omits both factory options and preserves the legacy path. When this increment landed, an absent variable did the same; it now enables bounded native defaults. Enabling membership requires every policy value, with real JSON booleans/numbers and no unknown or duplicate fields. Nearby text can be enabled only with membership. The reader selects no cap, threshold, scale or deployment defaults; see `PROXIMITY-RUNTIME-CONFIG.md` for field meanings and bounds.
+The standard entry point can now read `UNIVERSE_PROXIMITY_CONFIG`. Explicit off omits both factory options and preserves the legacy path. When this increment landed, an absent variable did the same; it now enables bounded native defaults. Enabling membership requires every policy value, with real JSON booleans/numbers and no unknown or duplicate fields. Nearby text can be enabled only with membership. For a custom policy the reader fills in nothing. With the variable absent it selects source defaults: cap four, threshold four and scale one. These are not claims about any deployed setting; see `PROXIMITY-RUNTIME-CONFIG.md` for field meanings and bounds.
 
 Invalid configuration fails before database creation/mutation or socket binding, and errors omit raw submitted values. The reusable server factory still ignores ambient configuration. Existing Host/Origin/TLS, login-only mode, ICE configuration and media consent keep their separate contracts. No environment file, host, credential or running service was changed.
 

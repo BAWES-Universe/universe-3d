@@ -1,4 +1,4 @@
-import {sessionPrincipal} from './public-guests.mjs';
+import {sessionPrincipal,poolFull} from './public-guests.mjs';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {isIP} from 'node:net';
 import * as v from './validation.mjs';
@@ -65,7 +65,7 @@ export function createMediaIce({config=readIceRelayConfig({}),store,presence,med
   // Retain rate counters until their bounded window expires: toggling opt-in must not reset limits.
   function retire(token){sessions.delete(token);}
   function retireUser(userId){for(const[token,row]of sessions)if(row.userId===userId)retire(token);}
-  function optIn(s,enabled){retire(s.token_hash);if(enabled){prune();if(sessions.size>=MAX_SCOPES)v.fail(503,'ICE_CAPACITY');sessions.set(s.token_hash,{roomId:s.current_room_id,userId:s.user_id,key:null,scope:null});}}
+  function optIn(s,enabled){retire(s.token_hash);if(enabled){prune();const guest=store.isPublicGuest(s.user_id);if(poolFull(sessions,guest,MAX_SCOPES))v.fail(503,'ICE_CAPACITY');sessions.set(s.token_hash,{guest,roomId:s.current_room_id,userId:s.user_id,key:null,scope:null});}}
   function allowed(s,p){
     const current=liveSession(s.token_hash),row=sessions.get(s.token_hash),player=presence.get(`${s.current_room_id}:${s.user_id}`);
     return current&&current.user_id===s.user_id&&current.current_room_id===s.current_room_id&&row?.roomId===s.current_room_id&&row.userId===s.user_id&&s.current_room_id&&store.canSeeRoom(store.roomRow(s.current_room_id),s.user_id)&&player&&now()-player.lastSeen<60000&&p?.selfId===s.user_id&&p.roomId===s.current_room_id&&p.enabled===true&&(!p.proximityMembership||p.proximityMembership.transport?.p2pAllowed===true)&&['proximity','meeting','stage','audience'].includes(p.context?.kind)&&!(p.context?.kind==='proximity'&&!p.context.canPublish);
@@ -81,8 +81,8 @@ export function createMediaIce({config=readIceRelayConfig({}),store,presence,med
   // Observe every authoritative refresh, even without an SSE subscriber. Leaving
   // and returning to the same context must not resurrect the earlier challenge.
   function observe(userId,p){for(const[token,row]of sessions)if(row.userId===userId){const s=liveSession(token);if(s)decorate(s,p);else retire(token);}}
-  function rate(key,max){let b=rates.get(key);if(!b||now()-b.start>=RATE_MS){if(!b&&rates.size>=MAX_RATES)v.fail(503,'ICE_CAPACITY');b={start:now(),n:0};rates.set(key,b);}if(++b.n>max)v.fail(429,'ICE_RATE_LIMITED');}
-  function begin(s){prune();rate(`s:${s.token_hash}`,8);rate(`u:${s.user_id}`,20);}
+  function rate(key,max,guest){let b=rates.get(key);if(!b||now()-b.start>=RATE_MS){if(!b&&poolFull(rates,guest,MAX_RATES))v.fail(503,'ICE_CAPACITY');b={guest,start:now(),n:0};rates.set(key,b);}if(++b.n>max)v.fail(429,'ICE_RATE_LIMITED');}
+  function begin(s){prune();const guest=store.isPublicGuest(s.user_id);rate(`s:${s.token_hash}`,8,guest);rate(`u:${s.user_id}`,20,guest);}
   function issue(s,b){
     const p=decorate(s,media.policy(s.user_id,s.current_room_id,s));
     if(!p.iceScope||!equal(b.scope,p.iceScope))v.fail(403,'ICE_SCOPE_FORBIDDEN');

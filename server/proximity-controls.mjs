@@ -136,7 +136,7 @@ export function createParticipantControlState({config,model,presence}){
 
 /** SSE identities identify individual tabs even when they share one cookie. */
 export function createProximityControls({media,store,sse,now}){
-  const streams=new Map(),pendingPresence=new Map();let pendingPresenceCount=0;
+  const streams=new Map(),pendingPresence=new Map(),pendingPresenceCount={guests:0,accounts:0};
   const live=(id,token)=>{const item=streams.get(id);return !!item&&item.token===token&&!item.client.res.destroyed&&!item.client.res.writableEnded;};
   media.setControlConnectionLookup(live);
   const disabled=()=>({protocol:PROXIMITY_CONTROLS.protocol,available:false,reason:'disabled'});
@@ -163,14 +163,14 @@ export function createProximityControls({media,store,sse,now}){
   function begin(session){return {...context(session),connectionIds:[...streams].filter(([,item])=>item.token===session.token_hash).map(([id])=>id)};}
   function action(session,body,fence){connection(session,body.connectionId);const result=media.controlAction(session,body,fence);refresh(session.current_room_id);return{ok:true,...result,state:context(session,body.connectionId)};}
   function beginPresence(session){
-    const records=pendingPresence.get(session.token_hash)??new Set();if(records.size>=PROXIMITY_CONTROLS.maxPendingPresencePerSession||pendingPresenceCount>=PROXIMITY_CONTROLS.maxPendingPresenceRequests)v.fail(429,'CONTROL_PRESENCE_LIMIT');
-    const fence={token:session.token_hash,retired:false};records.add(fence);pendingPresence.set(session.token_hash,records);pendingPresenceCount++;return fence;
+    const group=store.isPublicGuest(session.user_id)?'guests':'accounts',records=pendingPresence.get(session.token_hash)??new Set();if(records.size>=PROXIMITY_CONTROLS.maxPendingPresencePerSession||pendingPresenceCount[group]>=PROXIMITY_CONTROLS.maxPendingPresenceRequests)v.fail(429,'CONTROL_PRESENCE_LIMIT');
+    const fence={token:session.token_hash,group,retired:false};records.add(fence);pendingPresence.set(session.token_hash,records);pendingPresenceCount[group]++;return fence;
   }
   function checkPresence(session,fence){if(!fence||fence.retired||fence.token!==session.token_hash)v.fail(409,'STALE_CONTROL_MOVEMENT');}
-  function endPresence(fence){const records=pendingPresence.get(fence?.token);if(records?.delete(fence))pendingPresenceCount--;if(records&&!records.size)pendingPresence.delete(fence.token);}
+  function endPresence(fence){const records=pendingPresence.get(fence?.token);if(records?.delete(fence))pendingPresenceCount[fence.group]--;if(records&&!records.size)pendingPresence.delete(fence.token);}
   function retire(token){
     for(const fence of pendingPresence.get(token)??[])fence.retired=true;
     for(const[id,item]of [...streams])if(item.token===token){streams.delete(id);const next=randomUUID();item.client.controlConnectionId=next;streams.set(next,item);sse(item.client.res,'proximity-controls',{...disabled(),reason:'room-transition',connectionId:next});}
   }
-  return {context,register,refresh,begin,action,retire,beginPresence,checkPresence,endPresence,disconnect(client){streams.delete(client.controlConnectionId);refresh();},close(){streams.clear();for(const records of pendingPresence.values())for(const fence of records)fence.retired=true;pendingPresence.clear();pendingPresenceCount=0;}};
+  return {context,register,refresh,begin,action,retire,beginPresence,checkPresence,endPresence,disconnect(client){streams.delete(client.controlConnectionId);refresh();},close(){streams.clear();for(const records of pendingPresence.values())for(const fence of records)fence.retired=true;pendingPresence.clear();pendingPresenceCount.guests=pendingPresenceCount.accounts=0;}};
 }

@@ -12,7 +12,7 @@ import {bootstrapOwner} from '../server/operator-accounts.mjs';
 import {createAccessGate} from '../server/access-gate.mjs';
 import {createOpenSignup} from '../server/open-signup.mjs';
 import {readRuntimeConfig} from '../server/runtime-config.mjs';
-import {publicGuestPerson} from '../server/public-guests.mjs';
+import {publicGuestPerson,poolFull,guestSessionsInRoom} from '../server/public-guests.mjs';
 import {createArrivalState} from '../src/arrival-state.js';
 import {sceneOperationGeometryConflicts} from '../server/scene-operation-geometry.mjs';
 import {validateTerrainSceneDelta} from '../server/terrain.mjs';
@@ -119,16 +119,19 @@ test('A late guest renewal under a short conversation lease never clears the roo
  for(const {call} of guests.slice(0,2))assert.equal((await call('/api/media')).data.context.label,'Conversations full');
 });
 
-test('Someone beyond the coordinate limit loses only their own conversation, and can walk back into it',async t=>{
+test('Someone beyond the coordinate limit pauses only their own conversation, and walking back resumes it with consent kept',async t=>{
  const f=await fixture(t,{proximity:{coordinateLimitWorld:8}}),a=await guest(f),signed=await owner(f),g=as(f,a.cookie),o=as(f,signed.cookie);
  const {arrival}=(await g('/api/rooms/commons/join','POST',{})).data;assert.equal((await o('/api/rooms/commons/join','POST',{})).status,200);
- const media=(await o('/api/media')).data;assert.equal((await o('/api/media/state','POST',{roomId:'commons',memberId:media.proximityMembership.memberId,enabled:true})).status,200);
+ const media=(await o('/api/media')).data,own=(await g('/api/media')).data;
+ for(const[call,p]of[[o,media],[g,own]])assert.equal((await call('/api/media/state','POST',{roomId:'commons',memberId:p.proximityMembership.memberId,enabled:true})).status,200);
+ const joined=(await g('/api/media')).data;assert.equal(joined.peers.length,1);assert(joined.iceScope);
  const walk=async z=>{f.advance(1000);const moved=await g('/api/presence','POST',movement('commons',arrival,{z}));assert.equal(moved.status,200,moved.text);};
  await walk(8.5);
- const outside=(await g('/api/media')).data;assert.equal(outside.context.label,'Out of range');assert.equal(outside.enabled,false);assert.equal(outside.peers.length,0);
- const still=(await o('/api/media')).data;assert.equal(still.enabled,true);assert.equal(still.proximityMembership.memberId,media.proximityMembership.memberId);
+ const outside=(await g('/api/media')).data;assert.equal(outside.context.label,'Out of range');assert.equal(outside.context.canPublish,false);assert.equal(outside.peers.length,0);assert.equal(outside.iceScope,undefined);
+ assert.equal((await g('/api/media/ice','POST',{scope:joined.iceScope,requestId:randomUUID()})).status,403);
+ const still=(await o('/api/media')).data;assert.equal(still.enabled,true);assert.equal(still.proximityMembership.memberId,media.proximityMembership.memberId);assert.equal(still.peers.length,0);
  await walk(arrival.z);
- assert.equal((await g('/api/media')).data.context.kind,'proximity');
+ const back=(await g('/api/media')).data;assert.equal(back.context.kind,'proximity');assert.equal(back.enabled,true);assert.equal(back.peers.length,1);assert(back.iceScope);assert.notEqual(back.iceScope,joined.iceScope);
  assert.equal((await o('/api/media')).data.proximityMembership.conversationRecipients[0].accountId,a.user.id);
 });
 
@@ -138,6 +141,14 @@ test('A guest removed from another room never counts against account holders bef
  f.app.store.deletePublicGuest(a.user.id);
  assert.equal((await o('/api/rooms/commons/join','POST',{})).status,200);
  assert.equal((await o('/api/media')).data.context.kind,'proximity');
+});
+
+test('Shared pools count guests and account holders separately; room guest sessions exclude other rooms and expired ones',()=>{
+ const pool=new Map([1,2,3].map(id=>[id,{guest:id<3}]));
+ assert.equal(poolFull(pool,true,2),true);assert.equal(poolFull(pool,false,2),false);assert.equal(poolFull(pool,true,3),false);
+ const session=(token_hash,user_id,current_room_id,expires_at)=>[token_hash,{token_hash,user_id,current_room_id,expires_at}];
+ const store={publicGuestSessions:new Map([session('a1','a','commons',10),session('a2','a','commons',10),session('b','b','studio',10),session('c','c','commons',5)])};
+ assert.deepEqual([...guestSessionsInRoom(store,'commons',5)].map(([id,list])=>[id,list.map(s=>s.token_hash)]),[['a',['a1','a2']]]);
 });
 
 test('Guest leave/rejoin and SSE reconnect reject old text envelopes without replaying history',async t=>{

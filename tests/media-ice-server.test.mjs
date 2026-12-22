@@ -39,6 +39,7 @@ function unitFixture({config = relayConfig().config, areas = [], role = 'owner'}
   const store = {
     get(_sql, token, at) {const row = records.get(token); return row && row.expires_at > at ? {...row} : undefined;},
     roomRow(roomId) {return {id: roomId};},
+    isPublicGuest(userId) {return userId.startsWith('guest-');},
     canSeeRoom() {return visible;},
     room() {return {scene: {areas}, role};},
     authorize() {if (!visible) throw Object.assign(new Error('ROOM_FORBIDDEN'), {status:403, code:'ROOM_FORBIDDEN'}); return {role};},
@@ -308,6 +309,18 @@ test('scope and rate storage hit finite capacity and expire instead of growing w
   for(let i=0;i<2048;i++)rates.ice.begin(rates.add(`rate-${i}`));
   assert.throws(() => rates.ice.begin(rates.s),isFailure(503,'ICE_CAPACITY'));
   rates.advance(60_000);assert.doesNotThrow(() => rates.ice.begin(rates.s));
+});
+
+test('guests who fill their own call capacity leave account holders theirs, and the reverse', () => {
+  for (const [first,other] of [['guest-','user-'],['user-','guest-']]) {
+    const f=unitFixture(),rates=unitFixture();
+    for(let i=0;i<2048;i++)f.ice.optIn(f.add(`${first}${i}`),true);
+    assert.throws(() => f.ice.optIn(f.add(`${first}extra`),true),isFailure(503,'ICE_CAPACITY'));
+    assert.doesNotThrow(() => f.ice.optIn(f.add(`${other}one`),true));
+    for(let i=0;i<2048;i++)rates.ice.begin(rates.add(`${first}${i}`));
+    assert.throws(() => rates.ice.begin(rates.add(`${first}extra`)),isFailure(503,'ICE_CAPACITY'));
+    assert.doesNotThrow(() => rates.ice.begin(rates.add(`${other}one`)));
+  }
 });
 
 const requestStream = (headers = {'content-type':'application/json'}) => Object.assign(new PassThrough(), {headers});

@@ -43,6 +43,19 @@ export function sessionPrincipals(store,{userId,roomId,exceptToken,joined=false,
  const guests=[...(store.publicGuestSessions?.values()??[])].filter(s=>(userId===undefined||s.user_id===userId)&&(roomId===undefined||s.current_room_id===roomId)&&(exceptToken===undefined||s.token_hash!==exceptToken)&&(!joined||s.current_room_id!==null)&&(!active||s.expires_at>at)).map(s=>({...s}));
  return [...accounts,...guests];
 }
+// Unexpired guest sessions in one room, grouped by guest in a single pass.
+export function guestSessionsInRoom(store,roomId,at=store.now()){
+ const byUser=new Map();
+ for(const s of store.publicGuestSessions?.values()??[])if(s.current_room_id===roomId&&s.expires_at>at){const list=byUser.get(s.user_id);if(list)list.push(s);else byUser.set(s.user_id,[s]);}
+ return byUser;
+}
+// Process-wide pools bound guests and account holders separately, so neither
+// group can use up the other's share. Entries record `guest` when added.
+export function poolFull(entries,guest,max){
+ if(entries.size<max)return false;
+ let count=0;for(const entry of entries.values())if(entry.guest===guest&&++count>=max)return true;
+ return false;
+}
 export function moveSession(store,token,roomId){
  const guest=store.publicGuestSessions?.get(token);
  if(guest){guest.current_room_id=roomId;return;}
