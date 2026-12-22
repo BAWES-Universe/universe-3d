@@ -156,7 +156,7 @@ export function createMediaSession({ api, getState, onChange = () => {}, env = g
   const transportAllowed = () => joined && transportAuthorityAllowed();
   // Denial geometry and personalized server scope stay independent of transport cache.
   const authorityKey = value => JSON.stringify([value?.selfId,value?.roomId,value?.context?.kind,value?.context?.group,value?.context?.canPublish,proximityAuthority(value)]);
-  function peerCurrent(p) { return transportAllowed() && !p.closed && peers.get(p.id) === p && p.authority === authorityKey(policy) && policyPeers(policy).some(info => info.id === p.id && info.memberId === p.info.memberId && peerDirection(info) === peerDirection(p.info)); }
+  function peerCurrent(p) { return transportAllowed() && !p.closed && peers.get(p.id) === p && p.authority === authorityKey(policy) && policyPeers(policy).some(info => info.id === p.id && info.memberId === p.info.memberId && info.linkId === p.info.linkId && peerDirection(info) === peerDirection(p.info)); }
   const sameContext = () => currentRoomId(getState()) === roomId && currentActorId(getState()) === actorId && currentAdmissionId(getState()) === admissionId;
   const elapsedNow = () => env.performance?.now?.() ?? now();
   let lastRefresh = null, lastStats = 0, captureSequence = { microphone: 0, camera: 0, screen: 0 };
@@ -341,22 +341,22 @@ export function createMediaSession({ api, getState, onChange = () => {}, env = g
     const info = policyPeers(policy).find(info => info.id === p.id);
     if (!transportAllowed() || !info || p.authority !== authorityKey(policy) || (p.pc && !peerCurrent(p))) return Promise.resolve();
     const scope = policy.proximityMembership;
-    const scoped = hasProximityScope(policy) ? {bubbleId:scope.bubbleId,fromMemberId:scope.memberId,toMemberId:info.memberId,intentGeneration:scope.transport.intentGeneration,mediaScope:scope.mediaScope} : {};
+    const scoped = hasProximityScope(policy) ? {bubbleId:scope.bubbleId,fromMemberId:scope.memberId,toMemberId:info.memberId,intentGeneration:scope.transport.intentGeneration,mediaScope:scope.mediaScope} : {linkId:info.linkId};
     return api('/api/media/signal', {method:'POST',body:{to:p.id,roomId,connectionId:p.connectionId,...scoped,...data}});
   }
   function signalCurrent(event) {
     const info = policyPeers(policy).find(info => info.id === event.from);
     if (!info) return false;
-    if (!hasProximityScope(policy)) return ['bubbleId','fromMemberId','toMemberId','intentGeneration','mediaScope'].every(key => event[key] === undefined);
+    if (!hasProximityScope(policy)) return event.linkId === info.linkId && ['bubbleId','fromMemberId','toMemberId','intentGeneration','mediaScope'].every(key => event[key] === undefined);
     const scope = policy.proximityMembership;
     return proximityP2PAllowed(policy) && event.bubbleId === scope.bubbleId && event.fromMemberId === info.memberId && event.toMemberId === scope.memberId && event.intentGeneration === scope.transport.intentGeneration && event.mediaScope === scope.mediaScope;
   }
   // An early candidate belongs to a peer identity and authority, not merely a remote-chosen ID.
-  const candidateKey = (id, connectionId) => JSON.stringify([authorityKey(policy),id,policyPeers(policy).find(info => info.id === id)?.memberId,connectionId]);
+  const candidateKey = (id, connectionId) => { const info = policyPeers(policy).find(info => info.id === id); return JSON.stringify([authorityKey(policy),id,info?.memberId,info?.linkId,connectionId]); };
   function pendingJoinSignalCurrent(pending, next = policy) {
     const info = policyPeers(next).find(info => info.id === pending.from);
     return !pending.retired && !disposed && pending.generation === generation && pending.actorId === actorId && pending.admissionId === admissionId && sameContext() && next?.enabled === true &&
-      pending.authority === authorityKey(next) && pending.iceScope === next?.iceScope && info && info.memberId === pending.memberId && peerDirection(info) === pending.direction;
+      pending.authority === authorityKey(next) && pending.iceScope === next?.iceScope && info && info.memberId === pending.memberId && info.linkId === pending.linkId && peerDirection(info) === pending.direction;
   }
   function failure(p, error) {
     if (!peerCurrent(p)) return;
@@ -425,7 +425,7 @@ export function createMediaSession({ api, getState, onChange = () => {}, env = g
     const allowed = new Map(policyPeers(policy).map(p => [p.id, p]));
     for (const [id, p] of peers) {
       const next = allowed.get(id);
-      if (!next || next.memberId !== p.info.memberId || p.authority !== authorityKey(policy) || peerDirection(next) !== peerDirection(p.info)) dropPeer(id);
+      if (!next || next.memberId !== p.info.memberId || next.linkId !== p.info.linkId || p.authority !== authorityKey(policy) || peerDirection(next) !== peerDirection(p.info)) dropPeer(id);
       else p.info = next;
     }
     for (const info of allowed.values()) if (!peers.has(info.id) && policy.selfId < info.id) {
@@ -650,7 +650,7 @@ export function createMediaSession({ api, getState, onChange = () => {}, env = g
       const kind = event.description?.type === 'offer' && event.from < policy.selfId ? 'offer' : !event.description && event.candidate ? 'candidate' : null;
       if (!kind || [...pendingJoinSignals].filter(pending => pending.kind === kind).length >= (kind === 'offer' ? 20 : 64)) return;
       const info = policyPeers(policy).find(info => info.id === event.from);
-      const pending = {kind,from:event.from,generation,actorId,admissionId,authority:authorityKey(policy),iceScope:policy.iceScope,memberId:info.memberId,direction:peerDirection(info),retired:false};
+      const pending = {kind,from:event.from,generation,actorId,admissionId,authority:authorityKey(policy),iceScope:policy.iceScope,memberId:info.memberId,linkId:info.linkId,direction:peerDirection(info),retired:false};
       pendingJoinSignals.add(pending);
       try {
         const granted = await activeJoin;

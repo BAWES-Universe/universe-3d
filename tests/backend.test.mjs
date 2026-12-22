@@ -91,8 +91,9 @@ test('server media policy enforces opt-in, quiet areas, role-directed stage and 
   assert.equal((await a.call('/api/media/signal','POST',{to:c.user.id,connectionId:'x',request:'offer'})).status,403);
   await joined(a,'assembly');await joined(b,'assembly');await a.call('/api/presence','POST',{roomId:'assembly',x:0,z:-7,moving:false});await b.call('/api/presence','POST',{roomId:'assembly',x:0,z:0,moving:false});await a.call('/api/media/state','POST',{enabled:true});await b.call('/api/media/state','POST',{enabled:true});
   const ap=(await a.call('/api/media')).data,bp=(await b.call('/api/media')).data;assert.equal(ap.peers[0].canSend,true);assert.equal(ap.peers[0].canReceive,false);assert.equal(bp.peers[0].canSend,false);assert.equal(bp.peers[0].canReceive,true);
-  const bad=await b.call('/api/media/signal','POST',{to:a.user.id,connectionId:'x',description:{type:'offer',sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n'}});assert.equal(bad.status,403);
-  const good=await b.call('/api/media/signal','POST',{to:a.user.id,connectionId:'x',description:{type:'offer',sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n'}});assert.equal(good.status,200);
+  const linkId=bp.peers[0].linkId;assert.equal(ap.peers[0].linkId,linkId);
+  const bad=await b.call('/api/media/signal','POST',{to:a.user.id,linkId,connectionId:'x',description:{type:'offer',sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\n'}});assert.equal(bad.status,403);
+  const good=await b.call('/api/media/signal','POST',{to:a.user.id,linkId,connectionId:'x',description:{type:'offer',sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n'}});assert.equal(good.status,200);
   await a.call(`/api/rooms/assembly/members/${b.user.id}`,'PUT',{role:'editor'});await b.call('/api/presence','POST',{roomId:'assembly',x:3,z:-7,moving:false});assert.equal((await b.call('/api/media')).data.context.canPublish,true);await a.call(`/api/rooms/assembly/members/${b.user.id}`,'PUT',{role:'member'});assert.equal((await b.call('/api/media')).data.context.canPublish,false);
 });
 

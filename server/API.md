@@ -75,11 +75,13 @@ Named SSE events:
 
 ## Direct peer media
 
-- GET `/api/media` -> `{selfId,roomId,enabled,context:{kind,label,canPublish,reason,group?},peers:[{id,displayName,name,canSend,canReceive}],iceServers:[],limits}`
+- GET `/api/media` -> `{selfId,roomId,enabled,context:{kind,label,canPublish,reason,group?},peers:[{id,linkId?,displayName,name,canSend,canReceive}],iceServers:[],limits}`
 - POST `/api/media/state` `{enabled:boolean}` -> policy
-- POST `/api/media/signal` `{to,connectionId,description?:{type:'offer'|'answer',sdp},candidate?:object|null,request?:'offer'}` -> `{ok:true}`
+- POST `/api/media/signal` `{to,connectionId,linkId?,description?:{type:'offer'|'answer',sdp},candidate?:object|null,request?:'offer'}` -> `{ok:true}`
 - SSE `media-policy`: policy
-- SSE `media-signal`: `{from,roomId,connectionId,description?,candidate?,request?}`
+- SSE `media-signal`: `{from,roomId,connectionId,linkId?,description?,candidate?,request?}`
+
+Outside native proximity membership (which carries its own scope fields), every peer has a `linkId` that names the current call between those two people. A signal must repeat it; a missing or earlier one returns 403 `STALE_CALL_LINK`. It changes when either person opts in again, or their area link breaks or changes role. Other people joining or leaving do not change it.
 
 Media is opt-in. Stationary proximity joins within 4 units, existing pairs separate after 6 units, each connected proximity group has max 4 participants. Busy/dnd/invisible status suppresses proximity joins. Silent areas block media. Named meeting areas group their members. Stage publishers require owner/admin/editor/moderator; audiences receive only. Every signal is authorized from current server presence/area/role policy; SDP directions are validated. Signals deliver only to target-user sessions currently in the eligible room. A peer-to-peer browser is still an untrusted endpoint; this is not a hardened SFU enforcing encrypted packet-level media permissions.
 

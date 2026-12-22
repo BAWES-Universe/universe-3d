@@ -86,3 +86,13 @@ test('current renewal restart signaling failure still stops live devices and pee
  f.signalIntercept=o=>o.body.request==='restart'?Promise.reject(Error('current restart failure')):{ok:true};await f.advance(45000);
  assert.match(f.session.snapshot().iceError,/restart signaling failed/);assert.equal(track.readyState,'ended');assert.equal(peer.closed,true);assert.equal(f.capture,1);
 });
+
+test('a late offer from an earlier call never replaces the live peer, and a new call link does',async t=>{
+ const f=sessionFixture('z'),peer=linkId=>[{id:'a',linkId,canSend:true,canReceive:true}],offer=(linkId,connectionId)=>f.session.onSignal({roomId:'r',from:'a',connectionId,linkId,description:{type:'offer',sdp:'fixture'}});t.after(()=>f.session.destroy());
+ f.push({context:{kind:'meeting',group:'table',canPublish:true},peers:peer('call-1')});await f.session.setJoined(true);
+ await offer('call-1','first');const first=Peer.instances.at(-1);assert.equal(f.calls.at(-1).body.linkId,'call-1');
+ f.push({peers:peer('call-2')});assert.equal(first.closed,true);
+ await offer('call-2','second');const second=Peer.instances.at(-1),count=Peer.instances.length;assert.notEqual(second,first);
+ await offer('call-1','first');await f.session.onSignal({roomId:'r',from:'a',connectionId:'first',request:'offer'});
+ assert.equal(second.closed,undefined);assert.equal(Peer.instances.length,count);assert.equal(f.session.snapshot().peers.length,1);
+});

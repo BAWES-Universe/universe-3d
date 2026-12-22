@@ -22,7 +22,7 @@ The normal `server.mjs` entry now enables bounded native bubbles and Nearby text
 - Encounter distance 4 world units; group radius 3; scale 1
 - Existing 60-second presence lease, 8 sessions/member, bounded conversation capacity counted separately for guests and account holders; people beyond it still enter the room, without nearby text, voice or video until space frees
 
-An explicit config still wins and is strictly validated. Explicit membership/text `enabled:false` retains the existing legacy-media fallback and disables Nearby. That fallback does not have the native membership protocol's full admission/media-scope signal fencing. This PR does not configure TURN/SFU or change deployment files, credentials, public signup policy or private access.
+An explicit config still wins and is strictly validated. Explicit membership/text `enabled:false` retains the existing legacy-media fallback and disables Nearby. That fallback does not have the native membership protocol's full admission/media-scope signal fencing. There, and in meeting, stage and audience areas in either mode, each pair's signals are bound to their current call by a `linkId`, so a late signal from an earlier call is refused. This PR does not configure TURN/SFU or change deployment files, credentials, public signup policy or private access.
 
 ## Bot integration boundary
 

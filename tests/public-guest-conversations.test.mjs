@@ -147,6 +147,30 @@ test('A meeting area beyond the coordinate limit still connects the people insid
  assert.equal(po.context.kind,'proximity');assert.equal(po.enabled,true);assert.equal(po.peers.length,0);
 });
 
+test('A late signal from an earlier meeting call never reaches the call that replaced it',async t=>{
+ const f=await fixture(t,{proximity:true}),people=[await guest(f),await guest(f),await owner(f)],calls=people.map(p=>as(f,p.cookie)),[a,b,c]=calls,arrivals=[];
+ const room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:6,width:8,depth:4,action:'meeting'});f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');
+ for(const call of calls)arrivals.push((await call('/api/rooms/commons/join','POST',{})).data.arrival);
+ const consent=async(call,enabled=true)=>assert.equal((await call('/api/media/state','POST',{roomId:'commons',enabled})).status,200);
+ const link=async(call,other)=>(await call('/api/media')).data.peers.find(p=>p.id===other.user.id)?.linkId,offer=linkId=>a('/api/media/signal','POST',{roomId:'commons',to:people[1].user.id,connectionId:'call',linkId,request:'offer'});
+ const move=async z=>{f.advance(1000);const r=await a('/api/presence','POST',movement('commons',arrivals[0],{z}));assert.equal(r.status,200,r.text);};
+ const refused=async linkId=>{const r=await offer(linkId);assert.equal(r.status,403);assert.equal(r.data.code,'STALE_CALL_LINK');};
+ const stream=await events(t,f,people[1]);await consent(a);await consent(b);
+ const first=await link(a,people[1]);assert.equal(typeof first,'string');assert.equal(await link(b,people[0]),first);
+ assert.equal((await offer(first)).status,200);assert.equal((await stream.wait(e=>e.event==='media-signal')).data.linkId,first);await refused(undefined);
+ // Someone else joining or leaving never interrupts the pair's call.
+ await consent(c);assert.notEqual(await link(c,people[0]),first);await consent(c,false);assert.equal(await link(a,people[1]),first);
+ // Leaving and joining again.
+ await consent(b,false);await consent(b);const second=await link(a,people[1]);assert.notEqual(second,first);await refused(first);assert.equal((await offer(second)).status,200);
+ // Joining again without a confirmed leave, as after a page reload.
+ await consent(b);const third=await link(a,people[1]);assert.notEqual(third,second);await refused(second);
+ // Walking out of the area and back with consent kept.
+ await move(3);assert.equal(await link(a,people[1]),undefined);await move(6);const fourth=await link(a,people[1]);assert.notEqual(fourth,third);await refused(third);assert.equal((await offer(fourth)).status,200);
+ // The area disappears for everyone at once, then returns.
+ const edit=areas=>{f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify({...room,areas}),'commons');};
+ edit([]);await move(5.5);edit(room.areas);await move(6);await refused(fourth);assert.equal((await offer(await link(a,people[1]))).status,200);
+});
+
 test('A guest removed from another room never counts against account holders before that room refreshes',async t=>{
  const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),a=await guest(f),signed=await owner(f),o=as(f,signed.cookie);
  assert.equal((await as(f,a.cookie)('/api/rooms/studio/join','POST',{})).status,200);
