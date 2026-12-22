@@ -58,6 +58,10 @@ for the intended environment before enabling it; do not copy test values.
 | `maxMemberships` | Account-room membership bound across the authority | Integer from 1 to 8192 |
 | `maxSessionsPerMember` | Live session bound for a single account in a room | Integer from 1 to 16 |
 
+The four capacity bounds apply separately to account holders and to public guests,
+so a crowd of guests never uses up the room for account holders. The combined
+worst case is twice each value.
+
 The existing authority validator additionally bounds each finite numeric input by
 `Number.MAX_SAFE_INTEGER` and requires
 `coordinateLimitWorld * sourceUnitsPerWorldUnit <= Number.MAX_SAFE_INTEGER / 4`.

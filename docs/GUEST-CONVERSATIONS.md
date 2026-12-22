@@ -20,7 +20,7 @@ The normal `server.mjs` entry now enables bounded native bubbles and Nearby text
 
 - 4 participants per bubble, with direct P2P allowed up to 4
 - Encounter distance 4 world units; group radius 3; scale 1
-- Existing 60-second presence lease, 8 sessions/member, bounded room/account capacity
+- Existing 60-second presence lease, 8 sessions/member, bounded room/account capacity counted separately for guests and account holders
 
 An explicit config still wins and is strictly validated. Explicit membership/text `enabled:false` retains the existing legacy-media fallback and disables Nearby. That fallback does not have the native membership protocol's full admission/media-scope signal fencing. This PR does not configure TURN/SFU or change deployment files, credentials, public signup policy or private access.
 

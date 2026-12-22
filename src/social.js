@@ -518,7 +518,7 @@ export function mountSocial({ root, api, getState, onNavigate = () => {}, onExpl
       // Guests have no saved direct messages. Bubble text reaches everyone in
       // the bubble, so open it only when this person would receive it.
       const recipients = nearby.snapshot().context?.conversationRecipients || [];
-      if (recipients.some(recipient => recipient.accountId === peer.id)) openNearby();
+      if (recipients.some(recipient => recipient.accountId === peer.id)) { nearby.select(nearby.snapshot().activeId); openNearby(); }
       else explainOutOfBubble(peer);
       return;
     }

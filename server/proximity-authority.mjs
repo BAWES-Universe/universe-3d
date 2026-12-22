@@ -42,7 +42,12 @@ const sourceStatus=status=>({online:'ONLINE',away:'AWAY',busy:'DENY_PROXIMITY_ME
 export function createProximityMembershipAuthority({config:input,store,presence,now=Date.now,onInvalidate=()=>{}}){
   const config=validateProximityMembershipConfig(input);
   invariant(store&&presence instanceof Map&&typeof now==='function','AUTHORITY_REQUIRED');
-  const epoch=randomUUID(),model=createBubbleModel({config,epoch});
+  const epoch=randomUUID();
+  // Account holders and public guests each get the configured bounds, enforced
+  // by assertAdmission. The model must hold both groups at once: exceeding its
+  // bounds would invalidate the whole room.
+  const bounds=Object.fromEntries(['maxRooms','maxMembersPerRoom','maxAccounts','maxMemberships'].map(key=>[key,config[key]*2]));
+  const model=createBubbleModel({config:{...config,...bounds},epoch});
   const admissions=new Map(),grants=new Map(),contexts=new Map(),scopes=new Map();
   const controls=createParticipantControlState({config,model,presence});
   let sequence=0,closed=false,lastTime=0,transaction=0;
@@ -129,9 +134,10 @@ export function createProximityMembershipAuthority({config:input,store,presence,
     if(!s||s.user_id!==accepted.user_id)v.fail(401,'AUTH_REQUIRED');store.authorize(roomId,s.user_id);
     const count=sessionPrincipals(store,{roomId,userId:s.user_id,at,exceptToken:s.token_hash}).length;
     if(count>=config.maxSessionsPerMember)v.fail(429,'PROXIMITY_SESSION_LIMIT');
-    const pairs=new Map();
+    // A crowd of guests must never keep an account holder out of a room.
+    const guest=store.isPublicGuest(s.user_id),pairs=new Map();
     for(const p of presence.values()){
-      if(at-p.lastSeen>=config.memberTtlMs||!hasRoomSession(store,p.userId,p.roomId,at,s.token_hash))continue;
+      if(store.isPublicGuest(p.userId)!==guest||at-p.lastSeen>=config.memberTtlMs||!hasRoomSession(store,p.userId,p.roomId,at,s.token_hash))continue;
       let allowed=false;try{allowed=store.canSeeRoom(store.roomRow(p.roomId),p.userId);}catch{}if(allowed)pairs.set(`${p.roomId}:${p.userId}`,{roomId:p.roomId,accountId:p.userId});
     }
     pairs.set(`${roomId}:${s.user_id}`,{roomId,accountId:s.user_id});
