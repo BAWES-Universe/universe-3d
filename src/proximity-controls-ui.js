@@ -88,7 +88,7 @@ export function mountProximityControls({root, controller, onReturnFocus = () => 
   else root.append(summary,invitations,strip,feedback);
   chat.node.title='Live bubble text. No microphone or camera needed.';
   call.node.title='Open call controls. Mic and camera stay off until you choose.';
-  const rows = new Map(); let destroyed = false;
+  const rows = new Map(); let destroyed = false, wasIdle = true;
   function focusFallback() { if (!root.hidden) summary.focus({preventScroll:true}); else onReturnFocus(); }
   function hide(node, value) { if (value && !node.hidden && node.contains(document.activeElement)) { node.hidden = true; focusFallback(); } else node.hidden = value; }
   function render() {
@@ -104,7 +104,11 @@ export function mountProximityControls({root, controller, onReturnFocus = () => 
     unavailable(chat.node,!s.canAct || !c.bubbleId); unavailable(call.node,!s.canAct);
     const person = !c.bubbleId ? getApproach() : null;
     hide(approach.node,!person); setText(approach.label,person ? `Walk to ${person.name}` : 'Walk closer');
-    hide(strip,!c.bubbleId && !s.canStop && !s.invitations.length);hide(advanced,strip.hidden);if(strip.hidden)advanced.open=false;
+    // Alone, only the invitation preference remains. Collapse once on leaving a
+    // bubble so a later deliberate opening is not undone by the next render.
+    const idle = !c.bubbleId && !s.canStop && !s.invitations.length;
+    if (idle && !wasIdle && advanced.open) { const focused = strip.contains(document.activeElement); advanced.open = false; if (focused) focusFallback(); }
+    wasIdle = idle;
 
     const lockName = c.locked ? 'Unlock' : 'Lock'; setText(lock.label,lockName);
     attr(lock.node,'aria-label',`${lockName} nearby conversation`); attr(lock.node,'aria-pressed',String(c.locked));
