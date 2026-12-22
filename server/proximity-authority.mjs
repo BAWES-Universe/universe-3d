@@ -33,6 +33,9 @@ function contextFor(room,p,status){
   const blocked=['busy','dnd','invisible'].includes(status);
   return {kind:'proximity',label:'Nearby conversation',canPublish:!blocked,reason:blocked?'Nearby calls are paused for your current status':p.moving?'Stop near someone to start a conversation':'Nearby stationary players can talk',group:'proximity'};
 }
+// Someone in the room whom the conversation service cannot hold right now.
+const FULL=Object.freeze({kind:'none',label:'Conversations full',canPublish:false,reason:'Conversations are full right now. You can still explore this room.'});
+const OUT_OF_RANGE=Object.freeze({kind:'none',label:'Out of range',canPublish:false,reason:'Conversations do not reach this spot. Move back toward the middle of the room to talk.'});
 const sourceStatus=status=>({online:'ONLINE',away:'AWAY',busy:'DENY_PROXIMITY_MEETING',dnd:'DO_NOT_DISTURB',invisible:'DENY_PROXIMITY_MEETING'})[status];
 
 /** Server-only authority. No HTTP-provided identity/context/config is accepted.
@@ -76,7 +79,9 @@ export function createProximityMembershipAuthority({config:input,store,presence,
       const accounts=new Set();let rooms=0,memberships=0;
       for(const[id,records]of admissions){
         if(id===roomId)continue;
-        const ids=[...records.keys()].filter(accountId=>store.isPublicGuest(accountId)===guest);
+        // The class recorded at admission: a guest removed since then is still
+        // in the model until that room syncs, and never becomes an account.
+        const ids=[...records].filter(([,record])=>record.guest===guest).map(([accountId])=>accountId);
         if(ids.length)rooms++;
         memberships+=ids.length;for(const accountId of ids)accounts.add(accountId);
       }
@@ -97,7 +102,7 @@ export function createProximityMembershipAuthority({config:input,store,presence,
     v.id(roomId,'roomId');
     try{
       const row=store.roomRow(roomId),scene=JSON.parse(row.scene),old=admissions.get(roomId)??new Map(),next=new Map(),nextContexts=new Map();
-      const members=[],full=new Set(),admit=capacityFor(roomId);
+      const members=[],excluded=new Map(),admit=capacityFor(roomId);
       // People already in the conversation service keep their place.
       const present=[...presence].filter(([key,p])=>p.roomId===roomId&&key===`${roomId}:${p.userId}`);
       for(const[,p]of [...present.filter(([,p])=>old.has(p.userId)),...present.filter(([,p])=>!old.has(p.userId))]){
@@ -113,10 +118,12 @@ export function createProximityMembershipAuthority({config:input,store,presence,
         const context=contextFor({scene,role},p,user.status),status=sourceStatus(user.status);
         invariant(status,'INVALID_status');
         const previous=old.get(accountId);
-        if(!admit(accountId)){full.add(accountId);continue;}
+        // One position the model cannot hold excludes that person, not the room.
+        if(Math.abs(p.x)>config.coordinateLimitWorld||Math.abs(p.z)>config.coordinateLimitWorld){excluded.set(accountId,OUT_OF_RANGE);continue;}
+        if(!admit(accountId)){excluded.set(accountId,FULL);continue;}
         const continuous=previous&&at-previous.lastSeen<config.memberTtlMs&&[...tokens].some(token=>previous.tokens.has(token));
         const admissionId=continuous?previous.admissionId:`${epoch}:admission:${integer(++sequence,'sequence',1)}`;
-        next.set(accountId,{admissionId,tokens,lastSeen:p.lastSeen});nextContexts.set(accountId,context);
+        next.set(accountId,{admissionId,tokens,lastSeen:p.lastSeen,guest:store.isPublicGuest(accountId)});nextContexts.set(accountId,context);
         const mediaConsent=[...tokens].some(token=>{const g=grants.get(token);return g?.roomId===roomId&&g.accountId===accountId&&g.admissionId===admissionId;});
         members.push({accountId,admissionId,name:user.name??'Player',x:p.x,z:p.z,moving:p.moving,lastSeenMs:p.lastSeen,status,context:{kind:context.kind==='proximity'?'proximity':'silent'},mediaConsent,canPublish:context.canPublish===true,followLeaderId:null});
       }
@@ -124,7 +131,7 @@ export function createProximityMembershipAuthority({config:input,store,presence,
       const result=model.syncRoom({roomId,members:trustedMembers,nowMs:at,sfuAvailable:false});
       controls.observe(roomId,result);
       if(next.size){admissions.set(roomId,next);contexts.set(roomId,nextContexts);}else{admissions.delete(roomId);contexts.delete(roomId);}
-      if(full.size)waiting.set(roomId,full);else waiting.delete(roomId);
+      if(excluded.size)waiting.set(roomId,excluded);else waiting.delete(roomId);
       for(const[token,g]of grants)if(g.roomId===roomId){const a=next.get(g.accountId);if(!a||a.admissionId!==g.admissionId||!a.tokens.has(token))grants.delete(token);}
       const priorScopes=scopes.get(roomId)??new Map(),nextScopes=new Map();
       for(const bubble of result.bubbles){
@@ -139,7 +146,7 @@ export function createProximityMembershipAuthority({config:input,store,presence,
   function refresh(roomId){return sync(roomId,time());}
   function view(accountId,roomId,at,token){
     const admission=admissions.get(roomId)?.get(accountId);
-    if(!admission)return {roomId,accountId,memberId:null,bubbleId:null,membershipRevision:null,enabled:false,context:waiting.get(roomId)?.has(accountId)?{kind:'none',label:'Conversations full',canPublish:false,reason:'Conversations are full right now. You can still explore this room.'}:{kind:'none',label:'Offline',canPublish:false,reason:'Waiting for player presence'},conversationRecipients:[],mediaRecipients:[],p2pRecipients:[],transport:null};
+    if(!admission)return {roomId,accountId,memberId:null,bubbleId:null,membershipRevision:null,enabled:false,context:waiting.get(roomId)?.has(accountId)?{...waiting.get(roomId).get(accountId)}:{kind:'none',label:'Offline',canPublish:false,reason:'Waiting for player presence'},conversationRecipients:[],mediaRecipients:[],p2pRecipients:[],transport:null};
     const result=model.view(roomId,accountId,admission.admissionId,at);
     const consent=token===undefined?[...admission.tokens].some(t=>grants.get(t)?.admissionId===admission.admissionId):grants.get(token)?.admissionId===admission.admissionId&&admission.tokens.has(token);
     return {...result,mediaScope:scopes.get(roomId)?.get(result.bubbleId)?.mediaScope??null,enabled:!!consent,context:{...contexts.get(roomId).get(accountId)},...(!consent?{mediaRecipients:[],p2pRecipients:[]}:{})};

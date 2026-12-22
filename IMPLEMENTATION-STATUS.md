@@ -17,7 +17,7 @@
 
 # Standalone implementation status · 2026-10-03
 
-The current v0.7.0 increment adds native floor/water painting and ordinary wall drawing with transactional scene authority. Bounded ephemeral human typing remains available in optional Nearby text. All-member proximity and Nearby text use explicit, strictly validated process configuration. Both remain off by default. Full Universe parity remains unfinished. Passing focused tests does not certify a whole source contract or replace user play review.
+The current v0.7.0 increment adds native floor/water painting and ordinary wall drawing with transactional scene authority. Bounded ephemeral human typing remains available in optional Nearby text. All-member proximity and Nearby text use explicit, strictly validated process configuration. The process entry enables both by default; the server factory leaves them off unless they are passed in. Full Universe parity remains unfinished. Passing focused tests does not certify a whole source contract or replace user play review.
 
 ## Latest verification
 

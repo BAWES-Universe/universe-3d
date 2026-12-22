@@ -10,6 +10,8 @@ capacity assessment or provisioning are inferred.
 
 - **Variable absent:** native four-person bubbles and Nearby text are enabled.
   Device consent remains off. These defaults apply to public guests and accounts.
+  An operator who relied on leaving the variable unset to keep both off must now
+  set explicit off before restarting.
 - **Explicit off:** use exactly
   `{"membership":{"enabled":false},"text":{"enabled":false}}`. The process
   again omits both factory options. A disabled feature may contain only
@@ -62,7 +64,10 @@ The four capacity bounds apply separately to account holders and to public guest
 so guests never use up account holders' conversation capacity. The combined worst
 case is twice each value. The bounds limit who can converse, not who can enter:
 a person beyond them still joins the room, without nearby text, voice or video
-until space frees. Arrival placement is a separate rule that everyone shares, so
+until space frees. The same applies to someone standing beyond
+`coordinateLimitWorld`: only that person loses nearby conversation, and only while
+they stay there. Set the limit at least as wide as the rooms people can walk in.
+Arrival placement is a separate rule that everyone shares, so
 a guest can still occupy the position an account holder would arrive at.
 
 The existing authority validator additionally bounds each finite numeric input by

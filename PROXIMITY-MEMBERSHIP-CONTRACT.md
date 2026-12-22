@@ -1,10 +1,10 @@
-# Opt-in proximity membership authority
+# Proximity membership authority
 
-Status: bounded server and scoped-client integration, **disabled by default**. Based on standalone commit `bd2947c027f90ce0f168f13c12ac91792d4f84a1`. This does not establish deployed parity, working WebRTC media delivery, or SFU transport. The scoped client has local HTTP/SSE and native SDP/ICE-lifecycle evidence only.
+Status: bounded server and scoped-client integration. The `createGameServer` factory leaves it off unless the option is passed; the `server.mjs` process entry enables it by default. Based on standalone commit `bd2947c027f90ce0f168f13c12ac91792d4f84a1`. This does not establish deployed parity, working WebRTC media delivery, or SFU transport. The scoped client has local HTTP/SSE and native SDP/ICE-lifecycle evidence only.
 
 ## Activation and boundaries
 
-Activation is explicit `createGameServer({proximityMembershipConfig})`, or the validated process-entry `UNIVERSE_PROXIMITY_CONFIG` described in `PROXIMITY-RUNTIME-CONFIG.md`. The optional environment object requires every policy value; absent/off retains the previous path. There is no automatic activation, public config endpoint, or SFU switch. Omit the option to retain the prior four-participant media graph and existing API. The composed `src/media.js` recognizes `proximity-v1` and sends its scoped envelopes. Earlier clients do not, and must not be used with this option. No factory/configuration default was changed by the client integration.
+Activation is explicit `createGameServer({proximityMembershipConfig})`, or the validated process-entry `UNIVERSE_PROXIMITY_CONFIG` described in `PROXIMITY-RUNTIME-CONFIG.md`. When that variable is absent, `server.mjs` passes enabled membership and Nearby text defaults to the factory. Device consent still starts off. To opt out, set it to exactly `{"membership":{"enabled":false},"text":{"enabled":false}}`, which restores the previous path. A custom enabled policy requires every value. There is no public config endpoint or SFU switch. At the factory, omit the option to retain the prior four-participant media graph and existing API. The composed `src/media.js` recognizes `proximity-v1` and sends its scoped envelopes. Earlier clients do not, and must not be used with this option. The factory default is unchanged.
 
 `validateProximityMembershipConfig` requires all fields:
 
@@ -117,7 +117,7 @@ Above the configured threshold, the media dock says `SFU unavailable` with the s
 - `node --test tests/proximity-client-http.test.mjs`: actual loopback HTTP/SSE, SQLite membership/consent and production `createMediaSession`, with synthetic browser APIs. Covers small P2P negotiation, all-member threshold including media-off members, consent and admission retirement, Silent/meeting transitions, solo-to-pair capture readiness, cancellation and serialized Leave, held actual GET, consent and ICE responses versus newer SSE, and split-body stale room/admission writes rejected before consent/ICE mutation
 - `node tests/proximity-client-native.browser.mjs`: two isolated native Chromium cookie sessions; actual `RTCPeerConnection`, authorized configuration, scoped SDP/SSE negotiation, `setConfiguration`, elected offerer/answerer ICE restart with changed SDP ufrags, room/context/Silent teardown, retired ICE rejection, and a real DOM Cancel-joining check with synthetic delayed consent. The probe serves only the standalone media modules, prohibits capture APIs and asserts zero attempts. It uses fresh synthetic loopback discard-port STUN/TURN fixture material, never a real relay/provider
 
-Native signaling evidence is not evidence of TURN allocation, connected transport, media packets, audible/visible A/V, physical capture or multi-network traversal. The native probe stores only aggregate/configuration-match results and no issued credentials. Server defaults remain off and intended deployed cap/threshold/scale remain undecided.
+Native signaling evidence is not evidence of TURN allocation, connected transport, media packets, audible/visible A/V, physical capture or multi-network traversal. The native probe stores only aggregate/configuration-match results and no issued credentials. The factory default remains off, the process entry uses the native defaults above, and the intended deployed cap/threshold/scale remain undecided.
 
 ## Named meeting route source clarification
 
