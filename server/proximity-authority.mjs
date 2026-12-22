@@ -119,7 +119,9 @@ export function createProximityMembershipAuthority({config:input,store,presence,
         const tokens=new Set(sessions.map(s=>s.token_hash));
         const role=(scene.areas??[]).some(a=>a.action==='stage'&&inside(a,p))?store.role(row,accountId):null;
         // The model rejects a room holding any position beyond its limit, so one
-        // person's position is clamped there and cannot affect anyone else.
+        // person's position is clamped there and cannot affect anyone else. The
+        // limit is about distance: meeting, stage and audience areas connect
+        // people by area, so they keep their own rules beyond it.
         const placed=contextFor({scene,role},p,user.status),x=clamp(p.x),z=clamp(p.z);
         const context=placed.kind==='proximity'&&(x!==p.x||z!==p.z)?{...OUT_OF_RANGE}:placed,status=sourceStatus(user.status);
         invariant(status,'INVALID_status');

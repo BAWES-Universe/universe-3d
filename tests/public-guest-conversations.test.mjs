@@ -135,6 +135,18 @@ test('Someone beyond the coordinate limit pauses only their own conversation, an
  assert.equal((await o('/api/media')).data.proximityMembership.conversationRecipients[0].accountId,a.user.id);
 });
 
+test('A meeting area beyond the coordinate limit still connects the people inside it, and only them',async t=>{
+ const f=await fixture(t,{proximity:{coordinateLimitWorld:8}}),a=await guest(f),b=await guest(f),signed=await owner(f),calls=[as(f,a.cookie),as(f,b.cookie),as(f,signed.cookie)],arrivals=[];
+ const room=structuredClone(scene);room.areas.push({id:'far',name:'Far table',x:0,z:9.75,width:6,depth:2.5,action:'meeting'});
+ f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');
+ for(const call of calls)arrivals.push((await call('/api/rooms/commons/join','POST',{})).data.arrival);
+ for(const[i,z]of[[0,9],[1,9.5]]){f.advance(1000);const moved=await calls[i]('/api/presence','POST',movement('commons',arrivals[i],{z}));assert.equal(moved.status,200,moved.text);}
+ for(const call of calls){const p=(await call('/api/media')).data,memberId=p.proximityMembership?.memberId;assert.equal((await call('/api/media/state','POST',{roomId:'commons',enabled:true,...(memberId?{memberId}:{})})).status,200);}
+ const [pa,pb,po]=await Promise.all(calls.map(async call=>(await call('/api/media')).data));
+ assert.equal(pa.context.kind,'meeting');assert.deepEqual(pa.peers.map(p=>p.id),[b.user.id]);assert.deepEqual(pb.peers.map(p=>p.id),[a.user.id]);assert(pa.iceScope);
+ assert.equal(po.context.kind,'proximity');assert.equal(po.enabled,true);assert.equal(po.peers.length,0);
+});
+
 test('A guest removed from another room never counts against account holders before that room refreshes',async t=>{
  const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),a=await guest(f),signed=await owner(f),o=as(f,signed.cookie);
  assert.equal((await as(f,a.cookie)('/api/rooms/studio/join','POST',{})).status,200);
