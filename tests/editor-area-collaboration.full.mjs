@@ -29,7 +29,8 @@ const area=(room,id)=>room.scene.areas.find(value=>value.id===id);
 const item=(room,id)=>room.scene.objects.find(value=>value.id===id);
 const review=page=>page.getByRole('dialog',{name:'Review conflicting room changes',exact:true});
 async function call(context,path,method='GET',data){
- const response=await context.request.fetch(base+path,{method,timeout:60000,...(data===undefined?{}:{data})});
+ // Slow browser steps can outlast the server's idle connection. Reads may reconnect once.
+ const response=await context.request.fetch(base+path,{method,timeout:60000,maxRetries:method==='GET'?1:0,...(data===undefined?{}:{data})});
  const body=await response.json();assert(response.ok(),JSON.stringify(body));return body;
 }
 async function enter(context,label){
