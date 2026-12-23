@@ -123,6 +123,9 @@ export function createGameServer({ buildInfo = null, database = ':memory:', seed
     store.authorize(roomId,userId);
     const key = `${roomId}:${userId}`, old = presence.get(key) || {};
     let accepted={};
+    // Back after the lease ran out: the call opt-in ended with it, even if no
+    // heartbeat has removed the old presence yet.
+    if(old.lastSeen!==undefined&&now()-old.lastSeen>=60000)media.expire(userId,roomId);
     if((!old.admissionId||now()-old.lastSeen>=60000)&&!fields.admissionId){const prepared=arrivals.prepare(roomId,userId,{resume:true});const arrival=arrivals.commit(roomId,userId,prepared);accepted={x:arrival.x,z:arrival.z,admissionId:arrival.admissionId,admissionEpoch:arrival.admissionEpoch,admissionRevision:arrival.admissionRevision,...(!arrival.resumed?{y:0,verticalVelocity:0,grounded:true,seatId:null,seatHeight:0,moving:false,running:false,velocity:{x:0,z:0},emote:null}:{})};}
     presence.set(key,{...store.user(userId),roomId,moving:false,emote:null,...old,...accepted,...fields,id:userId,userId,roomId,lastSeen:now()});
     broadcastPresence(roomId);
@@ -511,10 +514,12 @@ export function createGameServer({ buildInfo = null, database = ':memory:', seed
     } catch(e) { if(e.status===429&&Number.isSafeInteger(e.retryAfter)&&e.retryAfter>=1&&e.retryAfter<=60)res.setHeader('Retry-After',String(e.retryAfter));if(e.status)send(res,e.status,{error:e.code,code:e.code,message:e.message,...e.details});else{console.error('Request failed:',e);send(res,500,{error:'SERVER_ERROR',code:'SERVER_ERROR',message:'The server could not complete the request'});} }
   });
   const heartbeat=setInterval(()=>{
-    if(closed)return;publicResidentChat.reconcile();expressions.prune();ice.prune();media.sweep();proximityText?.refresh();proximityControls?.refresh();
+    if(closed)return;publicResidentChat.reconcile();expressions.prune();ice.prune();proximityText?.refresh();proximityControls?.refresh();
     for(const [token,clients] of connections){if(!sessionPrincipal(store,token,now())){for(const client of clients)client.res.end();connections.delete(token);}else for(const client of clients)if(!client.res.destroyed)client.res.write(': heartbeat\n\n');}
     arrivals.sweep();
-    const changed=new Set();for(const[key,p]of presence)if(now()-p.lastSeen>60000){presence.delete(key);changed.add(p.roomId);}for(const room of changed)broadcastPresence(room);
+    const changed=new Set();for(const[key,p]of presence)if(now()-p.lastSeen>=60000){presence.delete(key);changed.add(p.roomId);}
+    // Before anyone can return, so nobody finds an expired opt-in still active.
+    media.sweep();for(const room of changed)broadcastPresence(room);
     for(const[key,bucket]of rates)if(now()-bucket.start>120000)rates.delete(key);
     pruneGuests();store.run('DELETE FROM sessions WHERE expires_at<?',now());
   },15000);heartbeat.unref();

@@ -195,6 +195,18 @@ for(const proximity of [true,false])test(`One account in calls in two rooms: end
  assert.equal((await a2('/api/media/signal','POST',{roomId:'studio',to:people[3].user.id,connectionId:'call',linkId:third,request:'offer'})).status,200);
 });
 
+for(const proximity of [true,false])for(const heartbeat of [true,false])test(`Returning after the presence lease ends the call opt-in ${heartbeat?'after':'before'} a heartbeat (native proximity ${proximity?'on':'off'})`,async t=>{
+ t.mock.timers.enable({apis:['setInterval']});
+ const f=await fixture(t,{proximity}),people=[await guest(f),await guest(f)],[a,b]=people.map(p=>as(f,p.cookie));
+ const media=async call=>(await call('/api/media')).data,consent=async call=>{const memberId=(await media(call)).proximityMembership?.memberId,r=await call('/api/media/state','POST',{roomId:'commons',enabled:true,...(memberId?{memberId}:{})});assert.equal(r.status,200,r.text);};
+ for(const call of [a,b]){const r=await call('/api/rooms/commons/join','POST',{});assert.equal(r.status,200,r.text);await consent(call);}
+ assert.equal((await media(a)).peers.length,1);
+ f.advance(60000);if(heartbeat){t.mock.timers.tick(15000);assert.equal(f.app.presence.size,0);}
+ for(const person of people)await events(t,f,person);
+ assert.equal(f.app.presence.size,2);const back=await media(a);assert.equal(back.enabled,false);assert.deepEqual(back.peers,[]);
+ await consent(a);await consent(b);const again=await media(a);assert.equal(again.enabled,true);assert.equal(again.peers.length,1);assert(again.iceScope);
+});
+
 test('Someone beyond the conversation bounds can still talk in a meeting area, and keeps consent when space frees',async t=>{
  const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),people=[await guest(f),await guest(f),await guest(f),await guest(f)],calls=people.map(p=>as(f,p.cookie)),arrivals=[];
  const room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:0,width:8,depth:4,action:'meeting'});f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');
