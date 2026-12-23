@@ -119,7 +119,12 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     emitUser(to,'media-signal',payload);return {ok:true};
   }
   function authorizeDelivery(s,data){if(!membership)return true;if(data.bubbleId!==undefined)return membership.authorizeDelivery(s,data);try{return membership.policy(s).enabled;}catch{return false;}}
-  function sweep(){if(membership)for(const result of membership.sweep())if(!result.error)refresh(result.roomId);}
+  function sweep(){
+    // Someone whose presence expired never sends a leave; forget their call state.
+    // The explicit-off fallback still keeps their opt-in for a returning tab.
+    for(const id of consents.keys())if(!presence.has(`${enabled.get(id)}:${id}`)){consents.delete(id);if(membership)enabled.delete(id);}
+    if(membership)for(const result of membership.sweep())if(!result.error)refresh(result.roomId);
+  }
   function close(){membership?.close();enabled.clear();priorEdges.clear();callLinks.clear();consents.clear();}
-  return {captureControlRoom(roomId){return membership.captureRoom(roomId);},controlState(s,connectionId){return membership.controlState(s,connectionId);},controlAction(s,body,fence){return membership.controlAction(s,body,fence);},beginControlledPresence(s){return membership?.beginControlledPresence(s);},authorizeControlledPresence(s,body,fence){membership?.authorizeControlledPresence(s,body,fence);},setControlConnectionLookup(fn){membership?.setControlConnectionLookup(fn);},policy,refresh,state,leave,signal,authorizeDelivery,sweep,close,proximityTextPolicy(s){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.policy(s);},captureProximityTextRoom(roomId){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.captureRoom(roomId);},assertAdmission(s,roomId){membership?.assertAdmission(s,roomId);}};
+  return {captureControlRoom(roomId){return membership.captureRoom(roomId);},controlState(s,connectionId){return membership.controlState(s,connectionId);},controlAction(s,body,fence){return membership.controlAction(s,body,fence);},beginControlledPresence(s){return membership?.beginControlledPresence(s);},authorizeControlledPresence(s,body,fence){membership?.authorizeControlledPresence(s,body,fence);},setControlConnectionLookup(fn){membership?.setControlConnectionLookup(fn);},policy,refresh,state,leave,signal,authorizeDelivery,sweep,close,stats(){return{enabled:enabled.size,consents:consents.size,callLinks:[...callLinks.values()].reduce((n,calls)=>n+calls.size,0)};},proximityTextPolicy(s){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.policy(s);},captureProximityTextRoom(roomId){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.captureRoom(roomId);},assertAdmission(s,roomId){membership?.assertAdmission(s,roomId);}};
 }

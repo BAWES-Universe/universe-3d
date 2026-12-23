@@ -26,3 +26,9 @@ test('Single-process refresh emits current synchronous snapshots; policy payload
 test('Busy blocks proximity only, and remains allowed in a meeting when not in Silent',()=>{
  for(const areas of [[],[area('meeting','meeting',0,0,10,10)]]){const f=fixture({areas});f.presence.get('r:a').status='busy';const p=f.media.policy('a','r');assert.equal(p.context.kind,areas.length?'meeting':'proximity');assert.equal(p.context.canPublish,!!areas.length);assert.equal(p.peers.length,areas.length?1:0);}
 });
+
+test('Expired presence without a leave retains no call state',()=>{
+ const f=fixture();assert.deepEqual(f.media.stats(),{enabled:2,consents:2,callLinks:1});
+ f.media.sweep();assert.equal(f.media.stats().consents,2);
+ f.presence.clear();f.media.refresh('r');f.media.sweep();assert.deepEqual(f.media.stats(),{enabled:2,consents:0,callLinks:0});
+});
