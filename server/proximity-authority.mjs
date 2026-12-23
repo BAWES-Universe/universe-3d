@@ -1,3 +1,4 @@
+import {sessionPrincipal,sessionPrincipals,guestSessionsInRoom} from './public-guests.mjs';
 import {randomUUID} from 'node:crypto';
 import {createBubbleModel} from './proximity/membership.mjs';
 import {integer,invariant,validateConfig} from './proximity/policy.mjs';
@@ -32,6 +33,12 @@ function contextFor(room,p,status){
   const blocked=['busy','dnd','invisible'].includes(status);
   return {kind:'proximity',label:'Nearby conversation',canPublish:!blocked,reason:blocked?'Nearby calls are paused for your current status':p.moving?'Stop near someone to start a conversation':'Nearby stationary players can talk',group:'proximity'};
 }
+// Someone in the open room whom the conversation service has no space for right
+// now. Named areas do not use that service, so they keep working for them.
+const FULL=Object.freeze({kind:'none',label:'Conversations full',canPublish:false,reason:'Conversations are full right now. You can still explore this room.'});
+// Beyond the coordinate limit works like a quiet area: no peers, no transport,
+// no capture, while the person keeps their admission and their own consent.
+const OUT_OF_RANGE=Object.freeze({kind:'silent',label:'Out of range',canPublish:false,reason:'Conversations do not reach this spot. Move back toward the middle of the room to talk.',group:'out-of-range'});
 const sourceStatus=status=>({online:'ONLINE',away:'AWAY',busy:'DENY_PROXIMITY_MEETING',dnd:'DO_NOT_DISTURB',invisible:'DENY_PROXIMITY_MEETING'})[status];
 
 /** Server-only authority. No HTTP-provided identity/context/config is accepted.
@@ -41,7 +48,13 @@ const sourceStatus=status=>({online:'ONLINE',away:'AWAY',busy:'DENY_PROXIMITY_ME
 export function createProximityMembershipAuthority({config:input,store,presence,now=Date.now,onInvalidate=()=>{}}){
   const config=validateProximityMembershipConfig(input);
   invariant(store&&presence instanceof Map&&typeof now==='function','AUTHORITY_REQUIRED');
-  const epoch=randomUUID(),model=createBubbleModel({config,epoch});
+  const epoch=randomUUID();
+  // Account holders and public guests each get the configured bounds, and so do
+  // people in the open room and people in a quiet or call area, so nobody in an
+  // area takes a nearby place. capacityFor enforces the four groups. The model
+  // must hold them all at once: exceeding its bounds would invalidate the room.
+  const bounds=Object.fromEntries(['maxRooms','maxMembersPerRoom','maxAccounts','maxMemberships'].map(key=>[key,config[key]*4]));
+  const model=createBubbleModel({config:{...config,...bounds},epoch});
   const admissions=new Map(),grants=new Map(),contexts=new Map(),scopes=new Map();
   const controls=createParticipantControlState({config,model,presence});
   let sequence=0,closed=false,lastTime=0,transaction=0;
@@ -54,11 +67,37 @@ export function createProximityMembershipAuthority({config:input,store,presence,
   function clearRoom(roomId){transaction++;controls.forgetRoom(roomId);model.forgetRoom(roomId);admissions.delete(roomId);contexts.delete(roomId);scopes.delete(roomId);for(const[token,grant]of grants)if(grant.roomId===roomId)grants.delete(token);}
   function liveActor(accepted,at){
     if(!accepted||typeof accepted.token_hash!=='string')v.fail(401,'AUTH_REQUIRED');
-    const current=store.get('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?',accepted.token_hash,at);
+    const current=sessionPrincipal(store,accepted.token_hash,at);
     if(!current||current.user_id!==accepted.user_id||current.current_room_id!==accepted.current_room_id)v.fail(401,'AUTH_REQUIRED');
     if(!current.current_room_id)v.fail(403,'JOIN_REQUIRED');
     try{store.authorize(current.current_room_id,current.user_id);}catch(error){if(!error.status){clearRoom(current.current_room_id);onInvalidate(current.current_room_id);}throw error;}
     return current;
+  }
+  // Bounds limit who can converse, never who can enter: a full room or server
+  // leaves the extra person in the room without nearby conversation until space
+  // frees. That person is recorded as overflow, outside the model, so meeting,
+  // stage and audience areas still work for them.
+  // Checked on every sync, so a late presence renewal cannot overfill the model.
+  function capacityFor(roomId){
+    const groups=new Map();
+    const group=(guest,area)=>{
+      const key=`${guest}:${area}`;if(groups.has(key))return groups.get(key);
+      const accounts=new Set();let rooms=0,memberships=0;
+      for(const[id,records]of admissions){
+        if(id===roomId)continue;
+        // The class recorded at admission: a guest removed since then is still
+        // in the model until that room syncs, and never becomes an account.
+        const ids=[...records].filter(([,record])=>record.guest===guest&&record.area===area&&!record.overflow).map(([accountId])=>accountId);
+        if(ids.length)rooms++;
+        memberships+=ids.length;for(const accountId of ids)accounts.add(accountId);
+      }
+      const value={accounts,rooms,memberships,members:0};groups.set(key,value);return value;
+    };
+    return (accountId,area)=>{
+      const g=group(store.isPublicGuest(accountId),area);
+      if(g.members>=config.maxMembersPerRoom||g.rooms>=config.maxRooms||g.memberships>=config.maxMemberships||!g.accounts.has(accountId)&&g.accounts.size>=config.maxAccounts)return false;
+      g.members++;g.memberships++;g.accounts.add(accountId);return true;
+    };
   }
   function sync(roomId,at){
     transaction++;
@@ -69,28 +108,39 @@ export function createProximityMembershipAuthority({config:input,store,presence,
     v.id(roomId,'roomId');
     try{
       const row=store.roomRow(roomId),scene=JSON.parse(row.scene),old=admissions.get(roomId)??new Map(),next=new Map(),nextContexts=new Map();
-      const members=[];
-      for(const[key,p]of presence){
-        if(p.roomId!==roomId||key!==`${roomId}:${p.userId}`)continue;
-        const accountId=p.userId,user=store.get('SELECT id,status FROM users WHERE id=?',accountId);
-        if(!user||store.isPublicGuest?.(accountId)||!store.canSeeRoom(row,accountId))continue;
+      const members=[],admit=capacityFor(roomId),guests=guestSessionsInRoom(store,roomId,at);
+      const limit=config.coordinateLimitWorld,clamp=value=>Math.min(limit,Math.max(-limit,value));
+      // People already in the conversation service keep their place.
+      const beyond=p=>clamp(p.x)!==p.x||clamp(p.z)!==p.z;
+      // Beyond the limit works like a quiet area, also when places are counted.
+      const inArea=p=>beyond(p)||contextFor({scene,role:null},p).kind!=='proximity',seated=p=>{const a=old.get(p.userId);return a?.overflow===false&&a.area===inArea(p);};
+      const present=[...presence].filter(([key,p])=>p.roomId===roomId&&key===`${roomId}:${p.userId}`);
+      for(const[,p]of [...present.filter(([,p])=>seated(p)),...present.filter(([,p])=>!seated(p))]){
+        const accountId=p.userId,user=store.user(accountId);
+        if(!user||!store.canSeeRoom(row,accountId))continue;
         integer(p.lastSeen,'lastSeen');invariant(p.lastSeen<=at,'FUTURE_PRESENCE');
         if(at-p.lastSeen>=config.memberTtlMs)continue;
-        const sessions=store.all('SELECT token_hash FROM sessions WHERE current_room_id=? AND user_id=? AND expires_at>? LIMIT ?',roomId,accountId,at,config.maxSessionsPerMember+1);
+        const guest=store.isPublicGuest(accountId),sessions=guest?guests.get(accountId)??[]:store.all('SELECT token_hash FROM sessions WHERE current_room_id=? AND user_id=? AND expires_at>? LIMIT ?',roomId,accountId,at,config.maxSessionsPerMember+1);
         // An over-cap or unadmitted account is excluded, never a room-wide DoS.
         if(!sessions.length||sessions.length>config.maxSessionsPerMember)continue;
         const tokens=new Set(sessions.map(s=>s.token_hash));
         const role=(scene.areas??[]).some(a=>a.action==='stage'&&inside(a,p))?store.role(row,accountId):null;
-        const context=contextFor({scene,role},p,user.status),status=sourceStatus(user.status);
+        // The model rejects a room holding any position beyond its limit, so one
+        // person's position is clamped there and cannot affect anyone else. The
+        // limit is about distance: meeting, stage and audience areas connect
+        // people by area, so they keep their own rules beyond it.
+        const placed=contextFor({scene,role},p,user.status),x=clamp(p.x),z=clamp(p.z);
+        const context=placed.kind==='proximity'&&beyond(p)?{...OUT_OF_RANGE}:placed,status=sourceStatus(user.status);
         invariant(status,'INVALID_status');
-        const previous=old.get(accountId);
+        const previous=old.get(accountId),area=inArea(p),overflow=!admit(accountId,area);
         const continuous=previous&&at-previous.lastSeen<config.memberTtlMs&&[...tokens].some(token=>previous.tokens.has(token));
         const admissionId=continuous?previous.admissionId:`${epoch}:admission:${integer(++sequence,'sequence',1)}`;
-        next.set(accountId,{admissionId,tokens,lastSeen:p.lastSeen});nextContexts.set(accountId,context);
+        next.set(accountId,{admissionId,tokens,lastSeen:p.lastSeen,guest,area,overflow});nextContexts.set(accountId,overflow&&!area?{...FULL}:context);
+        if(overflow)continue;
         const mediaConsent=[...tokens].some(token=>{const g=grants.get(token);return g?.roomId===roomId&&g.accountId===accountId&&g.admissionId===admissionId;});
-        members.push({accountId,admissionId,name:store.get('SELECT name FROM users WHERE id=?',accountId)?.name??'Player',x:p.x,z:p.z,moving:p.moving,lastSeenMs:p.lastSeen,status,context:{kind:context.kind==='proximity'?'proximity':'silent'},mediaConsent,canPublish:context.canPublish===true,followLeaderId:null});
+        members.push({accountId,admissionId,name:user.name??'Player',x,z,moving:p.moving,lastSeenMs:p.lastSeen,status,context:{kind:context.kind==='proximity'?'proximity':'silent'},mediaConsent,canPublish:context.canPublish===true,followLeaderId:null});
       }
-      const trustedMembers=controls.syncAdmissions(roomId,next,members,at);
+      const trustedMembers=controls.syncAdmissions(roomId,new Map([...next].filter(([,a])=>!a.overflow)),members,at);
       const result=model.syncRoom({roomId,members:trustedMembers,nowMs:at,sfuAvailable:false});
       controls.observe(roomId,result);
       if(next.size){admissions.set(roomId,next);contexts.set(roomId,nextContexts);}else{admissions.delete(roomId);contexts.delete(roomId);}
@@ -108,8 +158,9 @@ export function createProximityMembershipAuthority({config:input,store,presence,
   function refresh(roomId){return sync(roomId,time());}
   function view(accountId,roomId,at,token){
     const admission=admissions.get(roomId)?.get(accountId);
-    if(!admission)return {roomId,accountId,memberId:null,bubbleId:null,membershipRevision:null,enabled:false,context:{kind:'none',label:'Offline',canPublish:false,reason:'Waiting for player presence'},conversationRecipients:[],mediaRecipients:[],p2pRecipients:[],transport:null};
-    const result=model.view(roomId,accountId,admission.admissionId,at);
+    const outside={roomId,accountId,memberId:null,bubbleId:null,membershipRevision:null,conversationRecipients:[],mediaRecipients:[],p2pRecipients:[],transport:null};
+    if(!admission)return {...outside,enabled:false,context:{kind:'none',label:'Offline',canPublish:false,reason:'Waiting for player presence'}};
+    const result=admission.overflow?outside:model.view(roomId,accountId,admission.admissionId,at);
     const consent=token===undefined?[...admission.tokens].some(t=>grants.get(t)?.admissionId===admission.admissionId):grants.get(token)?.admissionId===admission.admissionId&&admission.tokens.has(token);
     return {...result,mediaScope:scopes.get(roomId)?.get(result.bubbleId)?.mediaScope??null,enabled:!!consent,context:{...contexts.get(roomId).get(accountId)},...(!consent?{mediaRecipients:[],p2pRecipients:[]}:{})};
   }
@@ -124,25 +175,17 @@ export function createProximityMembershipAuthority({config:input,store,presence,
   }
   function assertAdmission(accepted,roomId){
     const at=time();v.id(roomId,'roomId');
-    const s=store.get('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?',accepted?.token_hash,at);
+    const s=sessionPrincipal(store,accepted?.token_hash,at);
     if(!s||s.user_id!==accepted.user_id)v.fail(401,'AUTH_REQUIRED');store.authorize(roomId,s.user_id);
-    const count=store.get('SELECT COUNT(*) AS n FROM sessions WHERE current_room_id=? AND user_id=? AND expires_at>? AND token_hash!=?',roomId,s.user_id,at,s.token_hash).n;
+    const count=sessionPrincipals(store,{roomId,userId:s.user_id,at,exceptToken:s.token_hash}).length;
     if(count>=config.maxSessionsPerMember)v.fail(429,'PROXIMITY_SESSION_LIMIT');
-    const pairs=new Map();
-    for(const p of presence.values()){
-      if(store.isPublicGuest?.(p.userId)||at-p.lastSeen>=config.memberTtlMs||!store.get('SELECT 1 FROM sessions WHERE current_room_id=? AND user_id=? AND expires_at>? AND token_hash!=?',p.roomId,p.userId,at,s.token_hash))continue;
-      let allowed=false;try{allowed=store.canSeeRoom(store.roomRow(p.roomId),p.userId);}catch{}if(allowed)pairs.set(`${p.roomId}:${p.userId}`,{roomId:p.roomId,accountId:p.userId});
-    }
-    pairs.set(`${roomId}:${s.user_id}`,{roomId,accountId:s.user_id});
-    const records=[...pairs.values()];
-    if(records.filter(p=>p.roomId===roomId).length>config.maxMembersPerRoom||records.length>config.maxMemberships||new Set(records.map(p=>p.roomId)).size>config.maxRooms||new Set(records.map(p=>p.accountId)).size>config.maxAccounts)v.fail(429,'PROXIMITY_CAPACITY');
   }
   function policy(accepted){const at=time(),s=liveActor(accepted,at);sync(s.current_room_id,at);return view(s.user_id,s.current_room_id,at,s.token_hash);}
   function policyForAccount(accountId,roomId){const at=time();store.authorize(roomId,accountId);sync(roomId,at);return view(accountId,roomId,at);}
   function setConsent(accepted,value){
     v.boolean(value,'enabled');const at=time(),s=liveActor(accepted,at);sync(s.current_room_id,at);
     const a=admissions.get(s.current_room_id)?.get(s.user_id);
-    if(value&&!a)v.fail(403,'MEMBERSHIP_REQUIRED');
+    if(value&&(!a||contexts.get(s.current_room_id).get(s.user_id).kind==='none'))v.fail(403,'MEMBERSHIP_REQUIRED');
     if(value)grants.set(s.token_hash,{roomId:s.current_room_id,accountId:s.user_id,admissionId:a.admissionId});else grants.delete(s.token_hash);
     sync(s.current_room_id,at);return view(s.user_id,s.current_room_id,at,s.token_hash);
   }

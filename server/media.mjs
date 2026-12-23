@@ -1,12 +1,40 @@
 import {SILENT_MEDIA_MESSAGE} from '../src/media-policy-copy.js';
+import {randomUUID} from 'node:crypto';
 import * as v from './validation.mjs';
+import {sessionPrincipal} from './public-guests.mjs';
 import {createProximityMembershipAuthority,validateProximityMembershipConfig} from './proximity-authority.mjs';
 const inside=(a,p)=>Number.isFinite(a.x)&&Number.isFinite(a.z)&&Math.abs(p.x-a.x)<=a.width/2&&Math.abs(p.z-a.z)<=a.depth/2;
+// Every person in an area call connects to every other one, so a crowd of guests
+// could overload the account holders there. This many guests connect per call;
+// the first ones in keep their place.
+const GUESTS_PER_AREA_CALL=4;
 export function createMediaPolicy({store,presence,emitUser,now,proximityMembershipConfig}) {
-  const enabled=new Map(),priorEdges=new Set();let refreshFrame=null;
+  let refreshFrame=null;
+  // One call between two people in an area. Its ID changes whenever either side
+  // opts in again or the area link breaks, so a late signal from an earlier call
+  // never reaches the next one. Other people joining do not change it, and
+  // neither does another session of the same account coming or going.
+  // Consent belongs to one person in one room, keyed like presence, so what a
+  // second tab does in another room never touches this call.
+  const callLinks=new Map(),consents=new Map(),areaGuests=new Map();let consentSequence=0,graphRuns=0;
   if(proximityMembershipConfig!==undefined)proximityMembershipConfig=validateProximityMembershipConfig(proximityMembershipConfig);
   const membership=proximityMembershipConfig===undefined?null:createProximityMembershipAuthority({config:proximityMembershipConfig,store,presence,now,onInvalidate:notifyUnavailable});
   function notifyUnavailable(roomId){for(const p of presence.values())if(p.roomId===roomId)emitUser(p.userId,'media-policy',{selfId:p.userId,roomId,enabled:false,context:{kind:'none',label:'Media unavailable',canPublish:false,reason:'Current membership authority is unavailable'},peers:[],iceServers:[],proximityAuthorityUnavailable:true,awayPrivacy:awayProjection('unavailable')});}
+  const consentKey=(roomId,userId)=>`${roomId}:${userId}`;
+  function renewCall(userId,roomId,session){
+    const id=consentKey(roomId,userId),current=consents.get(id),token=session?.token_hash;
+    if(!current)consents.set(id,{revision:++consentSequence,tokens:new Set([token])});
+    else{
+      // A session that ended can send nothing more.
+      for(const old of current.tokens)if(old&&!sessionPrincipal(store,old,now()))current.tokens.delete(old);
+      // This session was already part of the call, so it may have signals in flight.
+      if(current.tokens.has(token))current.revision=++consentSequence;
+      else current.tokens.add(token);
+    }
+  }
+  // Without native membership this record is the consent itself: only the
+  // sessions that opted in are in the call. Without a session, ask for the person.
+  const joinedCall=(userId,roomId,session)=>{const consent=consents.get(consentKey(roomId,userId));return !!consent&&(!session||consent.tokens.has(session.token_hash));};
   const key=(a,b)=>[a,b].sort().join(':');
   function context(p) {
     const room=store.room(p.roomId,p.userId),areas=(room.scene.areas||[]).filter(a=>inside(a,p));
@@ -17,43 +45,54 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     if(a?.action==='meeting')return {kind:'meeting',label:a.name||'Meeting',canPublish:true,reason:'Everyone in this meeting area can talk',group:a.meetingName||a.id};
     return {kind:'proximity',label:'Nearby conversation',canPublish:!['busy','dnd','invisible'].includes(p.status),reason:['busy','dnd','invisible'].includes(p.status)?'Nearby calls are paused for your current status':p.moving?'Stop near someone to start a conversation':'Nearby stationary players can talk',group:'proximity'};
   }
+  // Guests beyond the bound of their area call, who get no peers for now.
+  function waitingGuests(roomId,players,contexts){
+    const previous=areaGuests.get(roomId),next=new Map(),waiting=new Set();
+    for(const p of players){const c=contexts.get(p.userId);if(!['meeting','stage','audience'].includes(c.kind)||!store.isPublicGuest?.(p.userId))continue;const key=JSON.stringify([c.kind==='meeting',c.group]);if(!next.has(key))next.set(key,[]);next.get(key).push(p.userId);}
+    for(const[key,ids]of next){const old=previous?.get(key)??[],order=[...old.filter(id=>ids.includes(id)),...ids.filter(id=>!old.includes(id))];next.set(key,order);for(const id of order.slice(GUESTS_PER_AREA_CALL))waiting.add(id);}
+    if(next.size)areaGuests.set(roomId,next);else areaGuests.delete(roomId);
+    return waiting;
+  }
   function graph(roomId) {
+    graphRuns++;
     const batch=membership?(refreshFrame?.roomId===roomId?refreshFrame.batch:membership.captureRoom(roomId)):null;
-    const players=[...presence.values()].filter(p=>p.roomId===roomId&&store.canSeeRoom(store.roomRow(roomId),p.userId)&&now()-p.lastSeen<60000&&(batch?batch.policyForAccount(p.userId).enabled:enabled.get(p.userId)===roomId)).sort((a,b)=>a.userId.localeCompare(b.userId));
+    const players=[...presence.values()].filter(p=>p.roomId===roomId&&store.canSeeRoom(store.roomRow(roomId),p.userId)&&now()-p.lastSeen<60000&&(batch?batch.policyForAccount(p.userId).enabled:joinedCall(p.userId,roomId))).sort((a,b)=>a.userId.localeCompare(b.userId));
     const contexts=new Map(players.map(p=>[p.userId,batch?batch.policyForAccount(p.userId).context:context(p)]));const links=new Map(players.map(p=>[p.userId,[]]));
-    const edges=[];
-    for(let i=0;i<players.length;i++)for(let j=i+1;j<players.length;j++){
-      const a=players[i],b=players[j],ac=contexts.get(a.userId),bc=contexts.get(b.userId),pair=key(a.userId,b.userId);
+    const waiting=waitingGuests(roomId,players,contexts),callers=players.filter(p=>!waiting.has(p.userId)),oldCalls=callLinks.get(roomId),edges=[];
+    for(let i=0;i<callers.length;i++)for(let j=i+1;j<callers.length;j++){
+      const a=callers[i],b=callers[j],ac=contexts.get(a.userId),bc=contexts.get(b.userId),pair=key(a.userId,b.userId);
       if(ac.kind==='silent'||bc.kind==='silent')continue;
-      let sendA=false,sendB=false,priority=0;
+      let sendA=false,sendB=false,priority=0,withGuest=false;
       if(ac.kind==='proximity'&&bc.kind==='proximity'){
         if(membership)continue;
         if(!ac.canPublish||!bc.canPublish)continue;
-        const distance=Math.hypot(a.x-b.x,a.z-b.z),existed=priorEdges.has(pair);
+        const distance=Math.hypot(a.x-b.x,a.z-b.z),existed=!!oldCalls?.has(pair);
         if(distance>(existed?6:4)||(!existed&&(a.moving||b.moving)))continue;
-        sendA=sendB=true;priority=distance;
+        sendA=sendB=true;priority=distance;withGuest=!!(store.isPublicGuest?.(a.userId)||store.isPublicGuest?.(b.userId));
       }else if(ac.kind==='meeting'&&bc.kind==='meeting'&&ac.group===bc.group){sendA=sendB=true;}
       else if(['stage','audience'].includes(ac.kind)&&['stage','audience'].includes(bc.kind)&&ac.group===bc.group){sendA=ac.kind==='stage'&&ac.canPublish;sendB=bc.kind==='stage'&&bc.canPublish;}
-      if(sendA||sendB)edges.push({a,b,ac,bc,pair,sendA,sendB,priority});
+      if(sendA||sendB)edges.push({a,b,ac,bc,pair,sendA,sendB,priority,withGuest});
     }
-    edges.sort((a,b)=>a.priority-b.priority||a.pair.localeCompare(b.pair));
-    const active=new Set(),groups=new Map(players.map(p=>[p.userId,new Set([p.userId])]));
+    // A nearby group holds four people: links between account holders come first,
+    // so a guest never takes a place one of them would use.
+    edges.sort((a,b)=>a.withGuest-b.withGuest||a.priority-b.priority||a.pair.localeCompare(b.pair));
+    const calls=new Map(),groups=new Map(players.map(p=>[p.userId,new Set([p.userId])]));
     for(const edge of edges){const{a,b,ac,bc,pair,sendA,sendB}=edge;if(ac.kind==='proximity'){const merged=new Set([...groups.get(a.userId),...groups.get(b.userId)]);if(merged.size>4)continue;for(const id of merged)groups.set(id,merged);}
-      active.add(pair);links.get(a.userId).push({id:b.userId,displayName:b.name,name:b.name,canSend:sendA,canReceive:sendB});links.get(b.userId).push({id:a.userId,displayName:a.name,name:a.name,canSend:sendB,canReceive:sendA});
+      const signature=JSON.stringify([consents.get(consentKey(roomId,a.userId))?.revision,consents.get(consentKey(roomId,b.userId))?.revision,ac.kind,ac.group,bc.kind,bc.group,sendA,sendB]),old=oldCalls?.get(pair),call=old?.signature===signature?old:{signature,linkId:randomUUID()},{linkId}=call;
+      calls.set(pair,call);links.get(a.userId).push({id:b.userId,linkId,displayName:b.name,name:b.name,canSend:sendA,canReceive:sendB});links.get(b.userId).push({id:a.userId,linkId,displayName:a.name,name:a.name,canSend:sendB,canReceive:sendA});
     }
-    for(const pair of [...priorEdges])if(players.some(p=>pair.includes(p.userId)))priorEdges.delete(pair);for(const pair of active)priorEdges.add(pair);
-    return {links,contexts};
+    if(calls.size)callLinks.set(roomId,calls);else callLinks.delete(roomId);
+    return {links,contexts,waiting};
   }
   const awayProjection=(source,conversationActive=false)=>({protocol:'media-away-v1',source,conversationActive,liveSessionActive:false,liveSessionSupported:false});
   function policy(userId,roomId,acceptedSession) {
-    if(store.isPublicGuest?.(userId))return {selfId:userId,roomId,enabled:false,context:{kind:'none',label:'Guest exploration',canPublish:false,reason:'Create an account or sign in to connect'},peers:[],iceServers:[],awayPrivacy:awayProjection('unavailable')};
     if(!roomId)return {selfId:userId,roomId:null,enabled:false,context:{kind:'none',label:'Outside a room',canPublish:false,reason:'Join a room first'},peers:[],iceServers:[],awayPrivacy:awayProjection('unavailable')};
     store.authorize(roomId,userId);const p=presence.get(`${roomId}:${userId}`);
     const scope=membership?(refreshFrame?.roomId===roomId?(acceptedSession?refreshFrame.batch.policyForSession(acceptedSession):refreshFrame.batch.policyForAccount(userId)):(acceptedSession?membership.policy(acceptedSession):membership.policyForAccount(userId,roomId))):null;
     const localContext=scope?.context??(p?context(p):{kind:'none',label:'Offline',canPublish:false,reason:'Waiting for player presence'});
-    const g=membership&&['proximity','none'].includes(localContext.kind)?{links:new Map()}:refreshFrame?.roomId===roomId?(refreshFrame.graph??=graph(roomId)):graph(roomId);
-    const result={selfId:userId,roomId,enabled:scope?scope.enabled:enabled.get(userId)===roomId,context:localContext,peers:g.links.get(userId)||[],iceServers:[],limits:{proximityParticipants:4,joinDistance:4,leaveDistance:6}};
-    if(scope&&!scope.enabled)result.peers=[];
+    const g=membership&&['proximity','none'].includes(localContext.kind)?{links:new Map(),waiting:new Set()}:refreshFrame?.roomId===roomId?(refreshFrame.graph??=graph(roomId)):graph(roomId);
+    const result={selfId:userId,roomId,enabled:scope?scope.enabled:joinedCall(userId,roomId,acceptedSession),context:g.waiting.has(userId)?{...localContext,canPublish:false,reason:'This call has no more space for guests right now. You will join it when someone leaves.'}:localContext,peers:g.links.get(userId)||[],iceServers:[],limits:{proximityParticipants:4,joinDistance:4,leaveDistance:6}};
+    if(!result.enabled)result.peers=[];
     if(membership&&result.context.kind==='proximity'){
       const {memberId,bubbleId,membershipRevision,mediaScope,conversationRecipients,transport}=scope;
       result.enabled=scope.enabled;result.context={...result.context,...scope.context};
@@ -70,14 +109,15 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     return result;
   }
   function refresh(roomId,after) {
-    if(!roomId)return;const previous=refreshFrame;
-    try{if(membership)refreshFrame={roomId,batch:membership.captureRoom(roomId),graph:null};for(const p of presence.values())if(p.roomId===roomId&&store.canSeeRoom(store.roomRow(roomId),p.userId))emitUser(p.userId,'media-policy',policy(p.userId,roomId));after?.(refreshFrame?.batch);}
-    finally{refreshFrame=previous;}
+    if(!roomId)return;const previous=refreshFrame,runs=graphRuns;
+    try{refreshFrame={roomId,batch:membership?.captureRoom(roomId),graph:null};for(const p of presence.values())if(p.roomId===roomId&&store.canSeeRoom(store.roomRow(roomId),p.userId))emitUser(p.userId,'media-policy',policy(p.userId,roomId));after?.(refreshFrame?.batch);}
+    // Nobody was in a connecting area, so no earlier call may continue.
+    finally{refreshFrame=previous;if(runs===graphRuns){callLinks.delete(roomId);areaGuests.delete(roomId);}}
   }
-  function state(userId,roomId,value,acceptedSession) {v.boolean(value,'enabled');if(!roomId)v.fail(403,'JOIN_REQUIRED');store.authorize(roomId,userId);if(membership)membership.setConsent(acceptedSession,value);if(value||(membership&&membership.policyForAccount(userId,roomId).enabled))enabled.set(userId,roomId);else {enabled.delete(userId);for(const pair of [...priorEdges])if(pair.includes(userId))priorEdges.delete(pair);}refresh(roomId);return policy(userId,roomId,acceptedSession);}
+  function state(userId,roomId,value,acceptedSession) {v.boolean(value,'enabled');if(!roomId)v.fail(403,'JOIN_REQUIRED');store.authorize(roomId,userId);if(membership)membership.setConsent(acceptedSession,value);if(value)renewCall(userId,roomId,acceptedSession);else if(!membership?.policyForAccount(userId,roomId).enabled)consents.delete(consentKey(roomId,userId));refresh(roomId);return policy(userId,roomId,acceptedSession);}
   function leave(userId,roomId){
-    if(enabled.get(userId)===roomId){let retained=false;if(membership&&roomId){try{retained=membership.captureRoom(roomId).policyForAccount(userId).enabled;}catch{membership.forgetRoom(roomId);}}if(!retained)enabled.delete(userId);}
-    for(const pair of [...priorEdges])if(pair.includes(userId))priorEdges.delete(pair);
+    const id=consentKey(roomId,userId);
+    if(consents.has(id)){let retained=false;if(membership&&roomId){try{retained=membership.captureRoom(roomId).policyForAccount(userId).enabled;}catch{membership.forgetRoom(roomId);}}if(!retained)consents.delete(id);}
     if(membership){try{refresh(roomId);}catch{/* authority already emitted a fail-closed policy */}}else refresh(roomId);
   }
   function signal(userId,roomId,b,acceptedSession) {
@@ -87,6 +127,10 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     if(membership&&(current.context.kind==='proximity'||b.bubbleId!==undefined)){
       const scope=membership.authorizeP2PSignal(acceptedSession,b);
       Object.assign(payload,{bubbleId:scope.bubbleId,fromMemberId:scope.fromMemberId,toMemberId:scope.memberId,intentGeneration:scope.intentGeneration,mediaScope:scope.mediaScope});
+    }else{
+      if(b.linkId===undefined)v.fail(403,'CALL_LINK_REQUIRED','This page was opened before an update. Reload it to join calls.');
+      if(b.linkId!==peer.linkId)v.fail(403,'STALE_CALL_LINK','This signal belongs to an earlier call');
+      payload.linkId=peer.linkId;
     }
     if(b.description!==undefined){const d=v.record(b.description,'description');v.oneOf(d.type,['offer','answer'],'description type');v.text(d.sdp,'sdp',64000);const sdp=d.sdp;
       // Validate every transceiver section: absent direction means sendrecv in SDP.
@@ -98,8 +142,14 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     else v.fail(400,'INVALID_SIGNAL','Supply description, candidate or request');
     emitUser(to,'media-signal',payload);return {ok:true};
   }
-  function authorizeDelivery(s,data){if(!membership)return true;if(data.bubbleId!==undefined)return membership.authorizeDelivery(s,data);try{return membership.policy(s).enabled;}catch{return false;}}
-  function sweep(){if(membership)for(const result of membership.sweep())if(!result.error)refresh(result.roomId);}
-  function close(){membership?.close();enabled.clear();priorEdges.clear();}
-  return {captureControlRoom(roomId){return membership.captureRoom(roomId);},controlState(s,connectionId){return membership.controlState(s,connectionId);},controlAction(s,body,fence){return membership.controlAction(s,body,fence);},beginControlledPresence(s){return membership?.beginControlledPresence(s);},authorizeControlledPresence(s,body,fence){membership?.authorizeControlledPresence(s,body,fence);},setControlConnectionLookup(fn){membership?.setControlConnectionLookup(fn);},policy,refresh,state,leave,signal,authorizeDelivery,sweep,close,proximityTextPolicy(s){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.policy(s);},captureProximityTextRoom(roomId){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.captureRoom(roomId);},assertAdmission(s,roomId){membership?.assertAdmission(s,roomId);}};
+  function authorizeDelivery(s,data){if(!membership)return joinedCall(s.user_id,s.current_room_id,s);if(data.bubbleId!==undefined)return membership.authorizeDelivery(s,data);try{return membership.policy(s).enabled;}catch{return false;}}
+  function expire(userId,roomId){consents.delete(consentKey(roomId,userId));}
+  function sweep(){
+    // Someone whose presence expired never sends a leave; forget their consent.
+    // If their tab returns, its policy says so and it asks them to join again.
+    for(const id of consents.keys())if(!presence.has(id))consents.delete(id);
+    if(membership)for(const result of membership.sweep())if(!result.error)refresh(result.roomId);
+  }
+  function close(){membership?.close();callLinks.clear();consents.clear();areaGuests.clear();}
+  return {captureControlRoom(roomId){return membership.captureRoom(roomId);},controlState(s,connectionId){return membership.controlState(s,connectionId);},controlAction(s,body,fence){return membership.controlAction(s,body,fence);},beginControlledPresence(s){return membership?.beginControlledPresence(s);},authorizeControlledPresence(s,body,fence){membership?.authorizeControlledPresence(s,body,fence);},setControlConnectionLookup(fn){membership?.setControlConnectionLookup(fn);},policy,refresh,state,leave,signal,authorizeDelivery,expire,sweep,close,stats(){return{consents:consents.size,callSessions:[...consents.values()].reduce((n,c)=>n+c.tokens.size,0),callLinks:[...callLinks.values()].reduce((n,calls)=>n+calls.size,0)};},proximityTextPolicy(s){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.policy(s);},captureProximityTextRoom(roomId){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.captureRoom(roomId);},assertAdmission(s,roomId){membership?.assertAdmission(s,roomId);}};
 }

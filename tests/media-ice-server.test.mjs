@@ -39,6 +39,7 @@ function unitFixture({config = relayConfig().config, areas = [], role = 'owner'}
   const store = {
     get(_sql, token, at) {const row = records.get(token); return row && row.expires_at > at ? {...row} : undefined;},
     roomRow(roomId) {return {id: roomId};},
+    isPublicGuest(userId) {return userId.startsWith('guest-');},
     canSeeRoom() {return visible;},
     room() {return {scene: {areas}, role};},
     authorize() {if (!visible) throw Object.assign(new Error('ROOM_FORBIDDEN'), {status:403, code:'ROOM_FORBIDDEN'}); return {role};},
@@ -52,8 +53,8 @@ function unitFixture({config = relayConfig().config, areas = [], role = 'owner'}
     return s;
   }
   const s = add();
-  const policy = (session = s) => ice.decorate(session, media.policy(session.user_id, session.current_room_id));
-  const optIn = (session = s, enabled = true) => {ice.optIn(session, enabled); media.state(session.user_id, session.current_room_id, enabled); return policy(session);};
+  const policy = (session = s) => ice.decorate(session, media.policy(session.user_id, session.current_room_id, session));
+  const optIn = (session = s, enabled = true) => {ice.optIn(session, enabled); media.state(session.user_id, session.current_room_id, enabled, session); return policy(session);};
   return {ice, media, store, records, presence, s, add, policy, optIn, config,
     get time() {return time;}, advance(ms) {time += ms;}, hide() {visible = false;},
     move(fields, session = s) {Object.assign(presence.get(`${session.current_room_id}:${session.user_id}`), fields);},
@@ -310,6 +311,18 @@ test('scope and rate storage hit finite capacity and expire instead of growing w
   rates.advance(60_000);assert.doesNotThrow(() => rates.ice.begin(rates.s));
 });
 
+test('guests who fill their own call capacity leave account holders theirs, and the reverse', () => {
+  for (const [first,other] of [['guest-','user-'],['user-','guest-']]) {
+    const f=unitFixture(),rates=unitFixture();
+    for(let i=0;i<2048;i++)f.ice.optIn(f.add(`${first}${i}`),true);
+    assert.throws(() => f.ice.optIn(f.add(`${first}extra`),true),isFailure(503,'ICE_CAPACITY'));
+    assert.doesNotThrow(() => f.ice.optIn(f.add(`${other}one`),true));
+    for(let i=0;i<2048;i++)rates.ice.begin(rates.add(`${first}${i}`));
+    assert.throws(() => rates.ice.begin(rates.add(`${first}extra`)),isFailure(503,'ICE_CAPACITY'));
+    assert.doesNotThrow(() => rates.ice.begin(rates.add(`${other}one`)));
+  }
+});
+
 const requestStream = (headers = {'content-type':'application/json'}) => Object.assign(new PassThrough(), {headers});
 test('ICE body admits exactly scope/requestId and rejects malformed or caller-controlled fields', async () => {
   const valid=bodyFor(randomScope());
@@ -514,4 +527,23 @@ test('createGameServer factory never inherits ambient operator ICE environment',
   t.after(()=>app.close());const {port}=await app.listen(0);let cookie='';
   const call=async(path,body)=>{const r=await fetch(`http://127.0.0.1:${port}`+path,{method:'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(body)});if(r.headers.get('set-cookie'))cookie=r.headers.get('set-cookie').split(';')[0];assert.equal(r.ok,true);return r.json();};
   await call('/api/session',{name:'Factory fixture',woka:1});await call('/api/rooms/commons/join',{});const p=await call('/api/media/state',{enabled:true});const issued=await call('/api/media/ice',bodyFor(p.iceScope));assert.equal(issued.transport,'host-only');assert.deepEqual(issued.iceServers,[]);
+});
+
+test('a guest gets relay access only with someone to call, for at most an hour; account holders are unchanged', () => {
+  const {config} = relayConfig({MEDIA_ICE_TTL_SECONDS:'14400', MEDIA_ICE_RENEWAL_SECONDS:'10800'});
+  const f = unitFixture({config, areas:[{id:'table',action:'meeting',x:0,z:0,width:8,depth:8}]}), g = f.add('guest-a');
+  for (const s of [g, f.s]) s.expires_at = f.time + 86_400_000;
+  const hasRelay = r => r.iceServers.some(server => server.credential), issue = s => f.ice.issue(s, bodyFor(f.policy(s).iceScope));
+  const alone = f.optIn(g), waiting = issue(g);
+  assert.equal(alone.context.kind, 'meeting'); assert.equal(waiting.transport, 'stun-configured'); assert.equal(hasRelay(waiting), false);
+  f.optIn(f.s); const together = f.policy(g), result = issue(g);
+  assert.equal(together.peers.length, 1); assert.notEqual(together.iceScope, alone.iceScope); assert.equal(f.policy(g).iceScope, together.iceScope);
+  assert.equal(result.transport, 'relay-configured'); assert.equal(hasRelay(result), true);
+  assert(result.expiresAt - result.issuedAt <= 3_600_000); assert(result.renewAt < result.expiresAt);
+  assert.throws(() => f.ice.issue(g, bodyFor(alone.iceScope)), isFailure(403, 'ICE_SCOPE_FORBIDDEN'));
+  // The only peer leaves: no fresh relay access until someone is there again.
+  f.optIn(f.s, false); const left = f.policy(g); assert.equal(left.peers.length, 0); assert.equal(hasRelay(issue(g)), false);
+  f.optIn(f.s); assert.notEqual(f.policy(g).iceScope, left.iceScope); assert.equal(hasRelay(issue(g)), true);
+  const scope = f.policy(f.s).iceScope; f.optIn(g, false); assert.equal(f.policy(f.s).iceScope, scope);
+  const own = issue(f.s); assert.equal(hasRelay(own), true); assert(own.expiresAt - own.issuedAt > 3_600_000);
 });

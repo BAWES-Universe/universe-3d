@@ -75,13 +75,15 @@ Named SSE events:
 
 ## Direct peer media
 
-- GET `/api/media` -> `{selfId,roomId,enabled,context:{kind,label,canPublish,reason,group?},peers:[{id,displayName,name,canSend,canReceive}],iceServers:[],limits}`
+- GET `/api/media` -> `{selfId,roomId,enabled,context:{kind,label,canPublish,reason,group?},peers:[{id,linkId?,displayName,name,canSend,canReceive}],iceServers:[],limits}`
 - POST `/api/media/state` `{enabled:boolean}` -> policy
-- POST `/api/media/signal` `{to,connectionId,description?:{type:'offer'|'answer',sdp},candidate?:object|null,request?:'offer'}` -> `{ok:true}`
+- POST `/api/media/signal` `{to,connectionId,linkId?,description?:{type:'offer'|'answer',sdp},candidate?:object|null,request?:'offer'}` -> `{ok:true}`
 - SSE `media-policy`: policy
-- SSE `media-signal`: `{from,roomId,connectionId,description?,candidate?,request?}`
+- SSE `media-signal`: `{from,roomId,connectionId,linkId?,description?,candidate?,request?}`
 
-Media is opt-in. Stationary proximity joins within 4 units, existing pairs separate after 6 units, each connected proximity group has max 4 participants. Busy/dnd/invisible status suppresses proximity joins. Silent areas block media. Named meeting areas group their members. Stage publishers require owner/admin/editor/moderator; audiences receive only. Every signal is authorized from current server presence/area/role policy; SDP directions are validated. Signals deliver only to target-user sessions currently in the eligible room. A peer-to-peer browser is still an untrusted endpoint; this is not a hardened SFU enforcing encrypted packet-level media permissions.
+Outside native proximity membership (which carries its own scope fields), every peer has a `linkId` that names the current call between those two people. A signal must repeat it; an earlier one returns 403 `STALE_CALL_LINK`. It changes when either person's session opts in again, or their area link breaks or changes role. Other people joining or leaving do not change it, and neither does another session of the same account. A signal without it returns 403 `CALL_LINK_REQUIRED`: a tab opened before this change shows its message, which asks the person to reload. An update restarts the server and ends all call consent, so nobody loses a running call to this check.
+
+Media is opt-in. Stationary proximity joins within 4 units, existing pairs separate after 6 units, each connected proximity group has max 4 participants. Busy/dnd/invisible status suppresses proximity joins. Silent areas block media. Named meeting areas group their members. Stage publishers require owner/admin/editor/moderator; audiences receive only. Every signal is authorized from current server presence/area/role policy; SDP directions are validated. Each session opts in for itself, in its current room: `enabled` and `peers` describe the session that asks, and signals deliver only to target-user sessions that opted in and are in the eligible room. Without native proximity membership, one session opting out or leaving ends that room's call for the account's other sessions too. When presence expires, the opt-in ends and the person joins again. A peer-to-peer browser is still an untrusted endpoint; this is not a hardened SFU enforcing encrypted packet-level media permissions.
 
 ## Current local identity constraint
 

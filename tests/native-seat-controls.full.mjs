@@ -32,7 +32,8 @@ const state=()=>page.evaluate(()=>({position:__universe.getState().position,moti
 const settle=()=>page.waitForTimeout(600);
 async function enter(target,port,name){
  target.setDefaultTimeout(30000);target.on('pageerror',error=>errors.push(error.message));
- await target.goto('http://127.0.0.1:'+port+'/?room=seat-room',{waitUntil:'domcontentloaded'});
+ // A second player loads while the first page still renders in software on CI.
+ await target.goto('http://127.0.0.1:'+port+'/?room=seat-room',{waitUntil:'domcontentloaded',timeout:90000});
  await target.getByPlaceholder('Your name').fill(name);await target.locator('#join-button').click();
  await target.waitForFunction(()=>window.__universe?.getState().ready&&__universe.getStats().presentation.drawnFrames>2);
 }

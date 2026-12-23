@@ -1,3 +1,4 @@
+import {sessionPrincipal,poolFull} from './public-guests.mjs';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {isIP} from 'node:net';
 import * as v from './validation.mjs';
@@ -5,6 +6,8 @@ import * as v from './validation.mjs';
 // This adapter configures a transport. It does not provision or verify a relay.
 const secrets=new WeakMap();
 const MAX_SCOPES=2048, MAX_RATES=4096, RATE_MS=60000;
+// A relay credential cannot be taken back once issued, so a guest's is shorter.
+const GUEST_TTL_SECONDS=3600;
 export const ICE_BODY_LIMIT=1024, ICE_BODY_TIMEOUT_MS=8000;
 const failConfig=()=>{throw new Error('Invalid media ICE configuration');};
 function urls(value,kind){
@@ -56,7 +59,7 @@ export async function readIceBody(req){
 export function createMediaIce({config=readIceRelayConfig({}),store,presence,media,now}){
   if(!secrets.has(config))failConfig();
   const sessions=new Map(),rates=new Map();
-  const liveSession=token=>store.get('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?',token,now());
+  const liveSession=token=>sessionPrincipal(store,token,now());
   function prune(){
     for(const[token,row]of sessions){const s=liveSession(token),p=presence.get(`${row.roomId}:${row.userId}`);if(!s||s.current_room_id!==row.roomId||!p||now()-p.lastSeen>=60000||!store.canSeeRoom(store.roomRow(row.roomId),row.userId))sessions.delete(token);}
     for(const[k,b]of rates)if(now()-b.start>=RATE_MS)rates.delete(k);
@@ -64,7 +67,7 @@ export function createMediaIce({config=readIceRelayConfig({}),store,presence,med
   // Retain rate counters until their bounded window expires: toggling opt-in must not reset limits.
   function retire(token){sessions.delete(token);}
   function retireUser(userId){for(const[token,row]of sessions)if(row.userId===userId)retire(token);}
-  function optIn(s,enabled){retire(s.token_hash);if(enabled){prune();if(sessions.size>=MAX_SCOPES)v.fail(503,'ICE_CAPACITY');sessions.set(s.token_hash,{roomId:s.current_room_id,userId:s.user_id,key:null,scope:null});}}
+  function optIn(s,enabled){retire(s.token_hash);if(enabled){prune();const guest=store.isPublicGuest(s.user_id);if(poolFull(sessions,guest,MAX_SCOPES))v.fail(503,'ICE_CAPACITY');sessions.set(s.token_hash,{guest,roomId:s.current_room_id,userId:s.user_id,key:null,scope:null,paired:false});}}
   function allowed(s,p){
     const current=liveSession(s.token_hash),row=sessions.get(s.token_hash),player=presence.get(`${s.current_room_id}:${s.user_id}`);
     return current&&current.user_id===s.user_id&&current.current_room_id===s.current_room_id&&row?.roomId===s.current_room_id&&row.userId===s.user_id&&s.current_room_id&&store.canSeeRoom(store.roomRow(s.current_room_id),s.user_id)&&player&&now()-player.lastSeen<60000&&p?.selfId===s.user_id&&p.roomId===s.current_room_id&&p.enabled===true&&(!p.proximityMembership||p.proximityMembership.transport?.p2pAllowed===true)&&['proximity','meeting','stage','audience'].includes(p.context?.kind)&&!(p.context?.kind==='proximity'&&!p.context.canPublish);
@@ -72,24 +75,29 @@ export function createMediaIce({config=readIceRelayConfig({}),store,presence,med
   function decorate(s,p){
     const result={...p,iceRequired:true};delete result.iceScope;
     const row=sessions.get(s.token_hash);
-    if(!allowed(s,p)){if(row){row.key=null;row.scope=null;}return result;}
+    if(!allowed(s,p)){if(row){row.key=null;row.scope=null;row.paired=false;}return result;}
     const key=JSON.stringify([s.user_id,s.current_room_id,p.context.kind,p.context.group,p.context.canPublish,...(p.proximityMembership?[p.proximityMembership.memberId,p.proximityMembership.bubbleId,p.proximityMembership.mediaScope]:[])]);
-    if(row.key!==key){row.key=key;row.scope=randomBytes(32).toString('base64url');}
+    const connected=!!p.peers?.length,changed=row.key!==key;
+    // A guest gets relay access only once there is someone to call. That needs a
+    // fresh configuration, so it also changes the scope.
+    if(changed||row.guest&&connected&&!row.paired){row.key=key;row.scope=randomBytes(32).toString('base64url');}
+    // Losing the last peer ends that access until someone is there again.
+    row.paired=connected;
     result.iceScope=row.scope;return result;
   }
   // Observe every authoritative refresh, even without an SSE subscriber. Leaving
   // and returning to the same context must not resurrect the earlier challenge.
   function observe(userId,p){for(const[token,row]of sessions)if(row.userId===userId){const s=liveSession(token);if(s)decorate(s,p);else retire(token);}}
-  function rate(key,max){let b=rates.get(key);if(!b||now()-b.start>=RATE_MS){if(!b&&rates.size>=MAX_RATES)v.fail(503,'ICE_CAPACITY');b={start:now(),n:0};rates.set(key,b);}if(++b.n>max)v.fail(429,'ICE_RATE_LIMITED');}
-  function begin(s){prune();rate(`s:${s.token_hash}`,8);rate(`u:${s.user_id}`,20);}
+  function rate(key,max,guest){let b=rates.get(key);if(!b||now()-b.start>=RATE_MS){if(!b&&poolFull(rates,guest,MAX_RATES))v.fail(503,'ICE_CAPACITY');b={guest,start:now(),n:0};rates.set(key,b);}if(++b.n>max)v.fail(429,'ICE_RATE_LIMITED');}
+  function begin(s){prune();const guest=store.isPublicGuest(s.user_id);rate(`s:${s.token_hash}`,8,guest);rate(`u:${s.user_id}`,20,guest);}
   function issue(s,b){
     const p=decorate(s,media.policy(s.user_id,s.current_room_id,s));
     if(!p.iceScope||!equal(b.scope,p.iceScope))v.fail(403,'ICE_SCOPE_FORBIDDEN');
-    const current=liveSession(s.token_hash),issuedAt=now(),expiresAt=Math.min(Math.floor((issuedAt+config.ttlSeconds*1000)/1000)*1000,Math.floor(current.expires_at/1000)*1000);
+    const current=liveSession(s.token_hash),issuedAt=now(),{guest,paired}=sessions.get(s.token_hash),relay=config.turnUrls.length>0&&(!guest||paired),ttlSeconds=guest?Math.min(config.ttlSeconds,GUEST_TTL_SECONDS):config.ttlSeconds,expiresAt=Math.min(Math.floor((issuedAt+ttlSeconds*1000)/1000)*1000,Math.floor(current.expires_at/1000)*1000);
     if(expiresAt<=issuedAt+1000)v.fail(401,'ICE_SESSION_EXPIRING');
     const iceServers=config.stunUrls.length?[{urls:[...config.stunUrls]}]:[];
-    if(config.turnUrls.length){const username=`${Math.floor(expiresAt/1000)}:${s.user_id}`;iceServers.push({urls:[...config.turnUrls],username,credential:createHmac('sha1',secrets.get(config)).update(username).digest('base64'),credentialType:'password'});}
-    return {scope:p.iceScope,requestId:b.requestId,selfId:s.user_id,roomId:s.current_room_id,issuedAt,expiresAt,renewAt:Math.min(issuedAt+config.renewalSeconds*1000,issuedAt+Math.floor((expiresAt-issuedAt)*.75)),transport:config.turnUrls.length?'relay-configured':config.stunUrls.length?'stun-configured':'host-only',iceServers};
+    if(relay){const username=`${Math.floor(expiresAt/1000)}:${s.user_id}`;iceServers.push({urls:[...config.turnUrls],username,credential:createHmac('sha1',secrets.get(config)).update(username).digest('base64'),credentialType:'password'});}
+    return {scope:p.iceScope,requestId:b.requestId,selfId:s.user_id,roomId:s.current_room_id,issuedAt,expiresAt,renewAt:Math.min(issuedAt+config.renewalSeconds*1000,issuedAt+Math.floor((expiresAt-issuedAt)*.75)),transport:relay?'relay-configured':config.stunUrls.length?'stun-configured':'host-only',iceServers};
   }
   return {decorate,observe,optIn,retire,retireUser,prune,begin,issue};
 }

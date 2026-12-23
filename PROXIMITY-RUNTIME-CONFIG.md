@@ -1,15 +1,17 @@
-# Optional all-member proximity and Nearby text
+# Native proximity and Nearby text
 
 `server.mjs` accepts one optional environment variable,
 `UNIVERSE_PROXIMITY_CONFIG`, containing an explicit JSON object. This is a source
-configuration contract. No deployed values, source defaults, capacity assessment,
-operator configuration or provisioning are supplied by this document.
+configuration contract. Absent configuration selects bounded native defaults described
+in [guest conversations](docs/GUEST-CONVERSATIONS.md). No deployed settings,
+capacity assessment or provisioning are inferred.
 
 ## Off, enabled, and disabled are distinct contracts
 
-- **Variable absent:** both optional features stay off. The process omits both
-  factory options, preserving the legacy media path and persistent room chat.
-  This does not disable legacy proximity media.
+- **Variable absent:** native four-person bubbles and Nearby text are enabled.
+  Device consent remains off. These defaults apply to public guests and accounts.
+  An operator who relied on leaving the variable unset to keep both off must now
+  set explicit off before restarting.
 - **Explicit off:** use exactly
   `{"membership":{"enabled":false},"text":{"enabled":false}}`. The process
   again omits both factory options. A disabled feature may contain only
@@ -36,7 +38,7 @@ an invalid enabled-factory configuration and is not passed through by the reader
 
 ## Required membership policy
 
-Every field below must be explicitly supplied when membership is enabled. All
+Every field below must be explicitly supplied for a custom enabled membership policy. All
 numbers are JSON numbers. The bounds describe current validation, not recommended
 operator settings. Obtain the actual policy, coordinate scale, limits and timings
 for the intended environment before enabling it; do not copy test values.
@@ -57,6 +59,27 @@ for the intended environment before enabling it; do not copy test values.
 | `maxAccounts` | Distinct account bound across the authority | Integer from 1 to 4096 |
 | `maxMemberships` | Account-room membership bound across the authority | Integer from 1 to 8192 |
 | `maxSessionsPerMember` | Live session bound for a single account in a room | Integer from 1 to 16 |
+
+The four capacity bounds apply separately to account holders and to public guests,
+so guests never use up account holders' conversation capacity. They also
+apply separately to people in the open room and to people in a quiet or call area,
+so nobody in an area takes a nearby place. The combined worst case is four times
+each value. The bounds limit who can converse nearby, not who can
+enter: a person beyond them still joins the room, without nearby text, voice or
+video until space frees. Meeting, stage and audience areas need no such space and
+still work for that person. In each of those calls
+at most four public guests connect at a time, because in a meeting everyone
+connects to everyone else, and each stage speaker connects to everyone on the
+stage and in its audience. Further guests see that the call has no space for guests yet,
+and join when one leaves. The same applies to someone standing beyond
+`coordinateLimitWorld`: for that person it works like a quiet area while they
+stay there, so they take no nearby place. They keep their own media consent, and nobody else is affected.
+Meeting, stage and audience areas connect people by the area they stand in, not
+by distance, so they also keep working beyond the coordinate limit under their
+own rules. Set the
+limit at least as wide as the rooms people can walk in. Arrival placement is a
+separate rule that everyone shares, so a guest can still occupy the position an
+account holder would arrive at.
 
 The existing authority validator additionally bounds each finite numeric input by
 `Number.MAX_SAFE_INTEGER` and requires

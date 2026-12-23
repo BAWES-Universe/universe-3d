@@ -1,3 +1,4 @@
+import {sessionPrincipal,poolFull} from './public-guests.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import * as v from './validation.mjs';
 import {createProximityTyping,PROXIMITY_TYPING} from './proximity-typing.mjs';
@@ -45,7 +46,7 @@ export function createProximityText({store,media,connections,sse,now,typingTimer
   const receipts=new Map(),rates=new Map(),batches=new WeakSet();let closed=false,contextRevision=0,refreshRevision=0,requestOrder=0;
   const typing=createProximityTyping({store,connections,sse,now,timers:typingTimers,authority:{begin,capture,current,contextFor,order:()=>requestOrder}});
   const active=client=>!client.res.destroyed&&!client.res.writableEnded;
-  const live=token=>store.get('SELECT * FROM sessions WHERE token_hash=? AND expires_at>?',token,now());
+  const live=token=>sessionPrincipal(store,token,now());
   function guarded(fn){try{if(closed)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return fn();}catch(error){if(error.status)throw error;v.fail(503,'PROXIMITY_TEXT_AUTHORITY_UNAVAILABLE');}finally{typing.flush();}}
   function rotate(client,key=null){typing.retireClient(client);client.proximityText={epoch:randomUUID(),key,startedAt:now(),count:0};}
   function retire(token){refreshRevision++;for(const client of connections.get(token)??[])rotate(client);prune();typing.flush();}
@@ -129,14 +130,14 @@ export function createProximityText({store,media,connections,sse,now,typingTimer
     const receiptKey=JSON.stringify([s.token_hash,b.requestId]),hash=createHash('sha256').update(JSON.stringify(b)).digest('hex');
     const prior=receipts.get(receiptKey);
     if(prior){if(prior.hash!==hash)v.fail(409,'PROXIMITY_TEXT_REQUEST_REUSED');return {message:{...prior.message,text:b.text},duplicate:true};}
-    if(receipts.size>=MAX_RECEIPTS)v.fail(503,'PROXIMITY_TEXT_CAPACITY');
+    const guest=store.isPublicGuest(s.user_id);if(poolFull(receipts,guest,MAX_RECEIPTS))v.fail(503,'PROXIMITY_TEXT_CAPACITY');
     const targets=batch.targets;
     // All authority reads above complete before the first body can be emitted.
     capture(accepted,b);const author=store.user(s.user_id);if(!author)v.fail(401,'AUTH_REQUIRED');
     takeToken(s.user_id);
     const meta={id:randomUUID(),requestId:b.requestId,createdAt:now(),roomId:b.roomId,bubbleId:b.bubbleId,membershipRevision:b.membershipRevision,fromMemberId:b.memberId,author:{id:author.id,name:author.name,appearance:author.appearance},recipient:{connectionEpoch:b.connectionEpoch,memberId:b.memberId},ownAccountCopy:false};
     // Insert before emitting: reentrant same-session retries cannot emit twice.
-    receipts.set(receiptKey,{hash,message:meta,connectionEpoch:b.connectionEpoch,recordedAt:now()});client.proximityText.count++;typing.textAccepted(client,batch.order);
+    receipts.set(receiptKey,{guest,hash,message:meta,connectionEpoch:b.connectionEpoch,recordedAt:now()});client.proximityText.count++;typing.textAccepted(client,batch.order);
     for(const target of targets){
       if(target.client===client)continue;
       if(!connections.get(target.token)?.has(target.client)||!active(target.client)||target.client.proximityText?.epoch!==target.epoch)continue;

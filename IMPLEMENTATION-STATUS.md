@@ -17,11 +17,11 @@
 
 # Standalone implementation status · 2026-10-03
 
-The current v0.7.0 increment adds native floor/water painting and ordinary wall drawing with transactional scene authority. Bounded ephemeral human typing remains available in optional Nearby text. All-member proximity and Nearby text use explicit, strictly validated process configuration. Both remain off by default. Full Universe parity remains unfinished. Passing focused tests does not certify a whole source contract or replace user play review.
+The current v0.7.0 increment adds native floor/water painting and ordinary wall drawing with transactional scene authority. Bounded ephemeral human typing remains available in optional Nearby text. All-member proximity and Nearby text use explicit, strictly validated process configuration. The process entry enables both by default; the server factory leaves them off unless they are passed in. Full Universe parity remains unfinished. Passing focused tests does not certify a whole source contract or replace user play review.
 
 ## Latest verification
 
-`DEVELOPMENT-STATUS.md` records the latest exact source and local checks. Earlier numbers below are historical evidence tied to their stated revision, not certification of the current tree. Native ICE configuration and changed SDP restart credentials prove transport setup only; relay allocation, working connections and successful AV packets still require operator-run acceptance. The standard process entry point still uses the legacy cap-four/opted-in media graph. An explicit server-factory configuration implements all-member proximity and scoped P2P lifecycle; executable SFU handoff remains missing.
+`DEVELOPMENT-STATUS.md` records the latest exact source and local checks. Earlier numbers below are historical evidence tied to their stated revision, not certification of the current tree. Native ICE configuration and changed SDP restart credentials prove transport setup only; relay allocation, working connections and successful AV packets still require operator-run acceptance. The standard process entry point now enables all-member proximity and scoped P2P lifecycle by default; explicit off returns it to the legacy cap-four/opted-in media graph. The server factory still uses that legacy graph unless the options are passed in; executable SFU handoff remains missing.
 
 ## Integrated now
 
