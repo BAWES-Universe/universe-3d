@@ -65,6 +65,16 @@ test('Leaving during a provider reply revokes the reply and rejoining cannot reu
 test('Public bot replies enforce six per minute without resetting on request IDs',async t=>{
  const f=await setupChat(t);for(let i=0;i<6;i++)assert.equal((await f.post('Hi '+i)).status,200);assert.equal((await f.post('Seventh')).status,429);assert.equal(f.requests.length,6);
 });
+test('Guests use at most half of the shared chat budget, so account holders keep the rest',async t=>{
+ let held=[],hold=true;const f=await setupChat(t,{handler:(_req,res)=>{const answer=()=>res.end(JSON.stringify(reply('Reply')));if(hold)held.push(answer);else answer();}});
+ const visitor={call:(path,options)=>request(f.port,path,options)},o=f.o,post=call=>call(f.path,'POST',{message:'Hello',requestId:randomUUID()}),guests=[];
+ for(let i=0;i<6;i++){const call=as(visitor,(await guest(visitor)).cookie),joined=await call('/api/rooms/commons/join','POST',{});assert.equal(joined.status,200,joined.text);assert.equal((await call('/api/presence','POST',movement('commons',joined.data.arrival,{x:0,z:6}))).status,200);guests.push(call);}
+ const pending=[post(guests[0]),post(guests[1])];while(held.length<2)await new Promise(r=>setTimeout(r,5));
+ assert.equal((await post(guests[2])).data.code,'BOT_CHAT_BUSY');const own=post(o);while(held.length<3)await new Promise(r=>setTimeout(r,5));
+ hold=false;for(const answer of held)answer();for(const r of await Promise.all([...pending,own]))assert.equal(r.status,200,r.text);
+ for(let i=2;i<30;i++){const r=await post(guests[i%5]);assert.equal(r.status,200,r.text);}
+ assert.equal((await post(guests[5])).data.code,'BOT_CHAT_RATE_LIMIT');assert.equal((await post(o)).status,200);
+});
 test('Provider tool calls cannot reach resident movement tools',async t=>{
  const f=await setupChat(t,{handler:(_req,res)=>res.end(JSON.stringify({choices:[{index:0,message:{role:'assistant',content:null,tool_calls:[{id:'attempt',type:'function',function:{name:'pause',arguments:'{}'}}]},finish_reason:'tool_calls'}]}))});
  const before=f.app.store.get('SELECT COUNT(*) n FROM bot_operations').n;assert.equal((await f.post()).status,502);assert.equal(f.app.store.get('SELECT COUNT(*) n FROM bot_operations').n,before);

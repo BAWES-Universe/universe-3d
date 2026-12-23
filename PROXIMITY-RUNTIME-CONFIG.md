@@ -68,11 +68,12 @@ each value. The bounds limit who can converse nearby, not who can
 enter: a person beyond them still joins the room, without nearby text, voice or
 video until space frees. Meeting, stage and audience areas need no such space and
 still work for that person. In each of those calls
-at most four public guests connect at a time, because every participant connects
-to every other one. Further guests see that the call has no space for guests yet,
+at most four public guests connect at a time, because in a meeting everyone
+connects to everyone else, and each stage speaker connects to everyone on the
+stage and in its audience. Further guests see that the call has no space for guests yet,
 and join when one leaves. The same applies to someone standing beyond
 `coordinateLimitWorld`: for that person it works like a quiet area while they
-stay there. They keep their own media consent, and nobody else is affected.
+stay there, so they take no nearby place. They keep their own media consent, and nobody else is affected.
 Meeting, stage and audience areas connect people by the area they stand in, not
 by distance, so they also keep working beyond the coordinate limit under their
 own rules. Set the

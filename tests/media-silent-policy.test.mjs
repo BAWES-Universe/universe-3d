@@ -34,8 +34,17 @@ test('Expired presence without a leave retains no call state',()=>{
 });
 
 test('Sessions that ended are not kept with a continuing call',()=>{
- const live=new Set(['one','two','three']),presence=new Map([['r:a',{userId:'a',name:'a',roomId:'r',x:0,z:0,lastSeen:100}]]);
+ const live=new Set(['one','two','three','four']),presence=new Map([['r:a',{userId:'a',name:'a',roomId:'r',x:0,z:0,lastSeen:100}]]);
  const store={room:()=>({scene:{areas:[area('meeting','meeting')]},role:'member'}),roomRow:()=>({}),canSeeRoom:()=>true,authorize:()=>({}),get:(_sql,token)=>live.has(token)?{token_hash:token,user_id:'a',current_room_id:'r'}:undefined};
  const media=createMediaPolicy({store,presence,emitUser(){},now:()=>100}),join=token=>media.state('a','r',true,{token_hash:token});
  join('one');join('two');assert.equal(media.stats().callSessions,2);live.delete('one');live.delete('two');join('three');assert.equal(media.stats().callSessions,1);
+ join('four');live.delete('three');join('four');assert.equal(media.stats().callSessions,1);
+});
+
+test('Without native proximity, guests never take a nearby call place an account holder would use',()=>{
+ const people=[['a',0],['b',2],['c',-2],['d',4],['g1',.5],['g2',-.5],['g3',1]],presence=new Map(people.map(([userId,x])=>[`r:${userId}`,{userId,name:userId,roomId:'r',x,z:0,status:'online',moving:false,lastSeen:100}]));
+ const store={room:()=>({scene:{areas:[]},role:'member'}),roomRow:()=>({}),canSeeRoom:()=>true,authorize:()=>({}),isPublicGuest:id=>id.startsWith('g')};
+ const media=createMediaPolicy({store,presence,emitUser(){},now:()=>100}),peers=id=>media.policy(id,'r').peers.map(p=>p.id).sort();for(const [id]of people)media.state(id,'r',true);
+ assert.deepEqual(peers('a'),['b','c','d']);assert.deepEqual(peers('g1'),['g2','g3']);
+ presence.delete('r:d');media.refresh('r');assert.equal(peers('a').filter(id=>id.startsWith('g')).length,1);
 });

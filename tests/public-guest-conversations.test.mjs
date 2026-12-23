@@ -215,6 +215,14 @@ test('People in a meeting area never take the nearby places of people in the ope
  for(const [i,p]of [[2,c],[3,d]])assert.equal((await media(i)).proximityMembership.memberId,p.proximityMembership.memberId);
 });
 
+test('Someone beyond the coordinate limit frees their nearby place, and waits for one when they return',async t=>{
+ const f=await fixture(t,{proximity:{coordinateLimitWorld:8,membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),calls=[],arrivals=[];for(let i=0;i<3;i++)calls.push(as(f,(await guest(f)).cookie));
+ const media=async i=>(await calls[i]('/api/media')).data,join=async i=>{const r=await calls[i]('/api/rooms/commons/join','POST',{});assert.equal(r.status,200,r.text);arrivals.push(r.data.arrival);},walk=async z=>{f.advance(1000);const r=await calls[0]('/api/presence','POST',movement('commons',arrivals[0],{z}));assert.equal(r.status,200,r.text);};
+ await join(0);await walk(8.5);assert.equal((await media(0)).context.label,'Out of range');
+ await join(1);await join(2);const other=await media(2);assert.equal(other.context.kind,'proximity');assert.equal(other.proximityMembership.conversationRecipients.length,1);
+ await walk(6);assert.equal((await media(0)).context.label,'Conversations full');assert.equal((await media(2)).proximityMembership.memberId,other.proximityMembership.memberId);
+});
+
 test('A crowd of guests cannot overload a meeting call; the first four stay and the next joins when one leaves',async t=>{
  const f=await fixture(t,{proximity:true}),signed=await owner(f),o=as(f,signed.cookie),guests=[];
  const room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:4,width:20,depth:12,action:'meeting'});f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');

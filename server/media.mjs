@@ -21,12 +21,12 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
   function renewCall(userId,session){
     const current=consents.get(userId),token=session?.token_hash;
     if(!current)consents.set(userId,{revision:++consentSequence,tokens:new Set([token])});
-    // This session was already part of the call, so it may have signals in flight.
-    else if(current.tokens.has(token))current.revision=++consentSequence;
     else{
       // A session that ended can send nothing more.
       for(const old of current.tokens)if(old&&!sessionPrincipal(store,old,now()))current.tokens.delete(old);
-      current.tokens.add(token);
+      // This session was already part of the call, so it may have signals in flight.
+      if(current.tokens.has(token))current.revision=++consentSequence;
+      else current.tokens.add(token);
     }
   }
   const key=(a,b)=>[a,b].sort().join(':');
@@ -56,18 +56,20 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     for(let i=0;i<callers.length;i++)for(let j=i+1;j<callers.length;j++){
       const a=callers[i],b=callers[j],ac=contexts.get(a.userId),bc=contexts.get(b.userId),pair=key(a.userId,b.userId);
       if(ac.kind==='silent'||bc.kind==='silent')continue;
-      let sendA=false,sendB=false,priority=0;
+      let sendA=false,sendB=false,priority=0,withGuest=false;
       if(ac.kind==='proximity'&&bc.kind==='proximity'){
         if(membership)continue;
         if(!ac.canPublish||!bc.canPublish)continue;
         const distance=Math.hypot(a.x-b.x,a.z-b.z),existed=priorEdges.has(pair);
         if(distance>(existed?6:4)||(!existed&&(a.moving||b.moving)))continue;
-        sendA=sendB=true;priority=distance;
+        sendA=sendB=true;priority=distance;withGuest=!!(store.isPublicGuest?.(a.userId)||store.isPublicGuest?.(b.userId));
       }else if(ac.kind==='meeting'&&bc.kind==='meeting'&&ac.group===bc.group){sendA=sendB=true;}
       else if(['stage','audience'].includes(ac.kind)&&['stage','audience'].includes(bc.kind)&&ac.group===bc.group){sendA=ac.kind==='stage'&&ac.canPublish;sendB=bc.kind==='stage'&&bc.canPublish;}
-      if(sendA||sendB)edges.push({a,b,ac,bc,pair,sendA,sendB,priority});
+      if(sendA||sendB)edges.push({a,b,ac,bc,pair,sendA,sendB,priority,withGuest});
     }
-    edges.sort((a,b)=>a.priority-b.priority||a.pair.localeCompare(b.pair));
+    // A nearby group holds four people: links between account holders come first,
+    // so a guest never takes a place one of them would use.
+    edges.sort((a,b)=>a.withGuest-b.withGuest||a.priority-b.priority||a.pair.localeCompare(b.pair));
     const active=new Set(),oldCalls=callLinks.get(roomId),calls=new Map(),groups=new Map(players.map(p=>[p.userId,new Set([p.userId])]));
     for(const edge of edges){const{a,b,ac,bc,pair,sendA,sendB}=edge;if(ac.kind==='proximity'){const merged=new Set([...groups.get(a.userId),...groups.get(b.userId)]);if(merged.size>4)continue;for(const id of merged)groups.set(id,merged);}
       const signature=JSON.stringify([consents.get(a.userId)?.revision,consents.get(b.userId)?.revision,ac.kind,ac.group,bc.kind,bc.group,sendA,sendB]),old=oldCalls?.get(pair),call=old?.signature===signature?old:{signature,linkId:randomUUID()},{linkId}=call;

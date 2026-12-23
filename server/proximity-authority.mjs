@@ -111,7 +111,9 @@ export function createProximityMembershipAuthority({config:input,store,presence,
       const members=[],admit=capacityFor(roomId),guests=guestSessionsInRoom(store,roomId,at);
       const limit=config.coordinateLimitWorld,clamp=value=>Math.min(limit,Math.max(-limit,value));
       // People already in the conversation service keep their place.
-      const inArea=p=>contextFor({scene,role:null},p).kind!=='proximity',seated=p=>{const a=old.get(p.userId);return a?.overflow===false&&a.area===inArea(p);};
+      const beyond=p=>clamp(p.x)!==p.x||clamp(p.z)!==p.z;
+      // Beyond the limit works like a quiet area, also when places are counted.
+      const inArea=p=>beyond(p)||contextFor({scene,role:null},p).kind!=='proximity',seated=p=>{const a=old.get(p.userId);return a?.overflow===false&&a.area===inArea(p);};
       const present=[...presence].filter(([key,p])=>p.roomId===roomId&&key===`${roomId}:${p.userId}`);
       for(const[,p]of [...present.filter(([,p])=>seated(p)),...present.filter(([,p])=>!seated(p))]){
         const accountId=p.userId,user=store.user(accountId);
@@ -128,9 +130,9 @@ export function createProximityMembershipAuthority({config:input,store,presence,
         // limit is about distance: meeting, stage and audience areas connect
         // people by area, so they keep their own rules beyond it.
         const placed=contextFor({scene,role},p,user.status),x=clamp(p.x),z=clamp(p.z);
-        const context=placed.kind==='proximity'&&(x!==p.x||z!==p.z)?{...OUT_OF_RANGE}:placed,status=sourceStatus(user.status);
+        const context=placed.kind==='proximity'&&beyond(p)?{...OUT_OF_RANGE}:placed,status=sourceStatus(user.status);
         invariant(status,'INVALID_status');
-        const previous=old.get(accountId),area=placed.kind!=='proximity',overflow=!admit(accountId,area);
+        const previous=old.get(accountId),area=inArea(p),overflow=!admit(accountId,area);
         const continuous=previous&&at-previous.lastSeen<config.memberTtlMs&&[...tokens].some(token=>previous.tokens.has(token));
         const admissionId=continuous?previous.admissionId:`${epoch}:admission:${integer(++sequence,'sequence',1)}`;
         next.set(accountId,{admissionId,tokens,lastSeen:p.lastSeen,guest,area,overflow});nextContexts.set(accountId,overflow&&!area?{...FULL}:context);

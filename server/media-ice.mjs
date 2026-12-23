@@ -77,10 +77,12 @@ export function createMediaIce({config=readIceRelayConfig({}),store,presence,med
     const row=sessions.get(s.token_hash);
     if(!allowed(s,p)){if(row){row.key=null;row.scope=null;row.paired=false;}return result;}
     const key=JSON.stringify([s.user_id,s.current_room_id,p.context.kind,p.context.group,p.context.canPublish,...(p.proximityMembership?[p.proximityMembership.memberId,p.proximityMembership.bubbleId,p.proximityMembership.mediaScope]:[])]);
-    const connected=p.peers?.length>0,changed=row.key!==key;
+    const connected=!!p.peers?.length,changed=row.key!==key;
     // A guest gets relay access only once there is someone to call. That needs a
     // fresh configuration, so it also changes the scope.
-    if(changed||row.guest&&connected&&!row.paired){row.key=key;row.scope=randomBytes(32).toString('base64url');row.paired=connected;}
+    if(changed||row.guest&&connected&&!row.paired){row.key=key;row.scope=randomBytes(32).toString('base64url');}
+    // Losing the last peer ends that access until someone is there again.
+    row.paired=connected;
     result.iceScope=row.scope;return result;
   }
   // Observe every authoritative refresh, even without an SSE subscriber. Leaving

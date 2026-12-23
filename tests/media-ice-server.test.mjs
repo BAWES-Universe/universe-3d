@@ -541,6 +541,9 @@ test('a guest gets relay access only with someone to call, for at most an hour; 
   assert.equal(result.transport, 'relay-configured'); assert.equal(hasRelay(result), true);
   assert(result.expiresAt - result.issuedAt <= 3_600_000); assert(result.renewAt < result.expiresAt);
   assert.throws(() => f.ice.issue(g, bodyFor(alone.iceScope)), isFailure(403, 'ICE_SCOPE_FORBIDDEN'));
+  // The only peer leaves: no fresh relay access until someone is there again.
+  f.optIn(f.s, false); const left = f.policy(g); assert.equal(left.peers.length, 0); assert.equal(hasRelay(issue(g)), false);
+  f.optIn(f.s); assert.notEqual(f.policy(g).iceScope, left.iceScope); assert.equal(hasRelay(issue(g)), true);
   const scope = f.policy(f.s).iceScope; f.optIn(g, false); assert.equal(f.policy(f.s).iceScope, scope);
   const own = issue(f.s); assert.equal(hasRelay(own), true); assert(own.expiresAt - own.issuedAt > 3_600_000);
 });

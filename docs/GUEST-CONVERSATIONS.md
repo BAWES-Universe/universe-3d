@@ -22,7 +22,7 @@ The normal `server.mjs` entry now enables bounded native bubbles and Nearby text
 - Encounter distance 4 world units; group radius 3; scale 1
 - Existing 60-second presence lease, 8 sessions/member, bounded conversation capacity counted separately for guests and account holders; people beyond it still enter the room and can use meeting, stage and audience areas, without nearby text, voice or video until space frees. People in an area never take a nearby place. At most four guests connect in one area call, with any number of account holders; the next guest joins when one leaves
 
-An explicit config still wins and is strictly validated. Explicit membership/text `enabled:false` retains the existing legacy-media fallback and disables Nearby. That fallback does not have the native membership protocol's full admission/media-scope signal fencing. There, and in meeting, stage and audience areas in either mode, each pair's signals are bound to their current call by a `linkId`, so a late signal from an earlier call is refused. This PR does not configure TURN/SFU or change deployment files, credentials, public signup policy or private access.
+An explicit config still wins and is strictly validated. Explicit membership/text `enabled:false` retains the existing legacy-media fallback and disables Nearby. That fallback does not have the native membership protocol's full admission/media-scope signal fencing. Its nearby groups of four link account holders to each other first, so a guest never takes a place one of them would use. There, and in meeting, stage and audience areas in either mode, each pair's signals are bound to their current call by a `linkId`, so a late signal from an earlier call is refused. This PR does not configure TURN/SFU or change deployment files, credentials, public signup policy or private access.
 
 ## Bot integration boundary
 
@@ -31,7 +31,7 @@ Public bot chat is a new separate `/api/rooms/:roomId/bots/:botId/chat` GET/POST
 The shipped process entry does not configure this provider. Residents therefore honestly report unavailable until a host integrates an approved local adapter. The manager-only `/turns` harness is not opened to players and is not relabeled as public chat. Public replies:
 
 - Require a live, admitted session, current bot revision, enabled/respond-to-players bot, response-radius proximity and no mute
-- Use one bounded provider call, no tools, no manager-private instructions, four global concurrent calls, one per player, six per player per minute and 60 total per minute
+- Use one bounded provider call, no tools, no manager-private instructions, four global concurrent calls, one per player, six per player per minute and 60 total per minute; guests may use at most half of the shared limits (two concurrent, 30 per minute)
 - Never write guest profiles or transcripts into SQLite; short-lived bounded replay receipts remain process-local
 - Retire on leave, expiry, mute, bot changes or lost room access; do not replay across a different room visit
 - Render untrusted model text as text, with no HTML execution or invented tool result
