@@ -18,7 +18,10 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
   if(proximityMembershipConfig!==undefined)proximityMembershipConfig=validateProximityMembershipConfig(proximityMembershipConfig);
   const membership=proximityMembershipConfig===undefined?null:createProximityMembershipAuthority({config:proximityMembershipConfig,store,presence,now,onInvalidate:notifyUnavailable});
   function notifyUnavailable(roomId){for(const p of presence.values())if(p.roomId===roomId)emitUser(p.userId,'media-policy',{selfId:p.userId,roomId,enabled:false,context:{kind:'none',label:'Media unavailable',canPublish:false,reason:'Current membership authority is unavailable'},peers:[],iceServers:[],proximityAuthorityUnavailable:true,awayPrivacy:awayProjection('unavailable')});}
-  function renewCall(userId,session){
+  function renewCall(userId,session,moved){
+    // The fallback holds one room per account: opting in elsewhere ends the earlier
+    // call, and its sessions must join again.
+    if(moved&&!membership)consents.delete(userId);
     const current=consents.get(userId),token=session?.token_hash;
     if(!current)consents.set(userId,{revision:++consentSequence,tokens:new Set([token])});
     else{
@@ -29,6 +32,9 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
       else current.tokens.add(token);
     }
   }
+  // Without native membership, calls are matched by account. Only the sessions
+  // that opted in may send or receive their signals.
+  const joinedCall=(userId,session)=>!!consents.get(userId)?.tokens.has(session?.token_hash);
   const key=(a,b)=>[a,b].sort().join(':');
   function context(p) {
     const room=store.room(p.roomId,p.userId),areas=(room.scene.areas||[]).filter(a=>inside(a,p));
@@ -109,7 +115,7 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     // Nobody was in a connecting area, so no earlier call may continue.
     finally{refreshFrame=previous;if(runs===graphRuns){callLinks.delete(roomId);areaGuests.delete(roomId);}}
   }
-  function state(userId,roomId,value,acceptedSession) {v.boolean(value,'enabled');if(!roomId)v.fail(403,'JOIN_REQUIRED');store.authorize(roomId,userId);if(membership)membership.setConsent(acceptedSession,value);if(value||(membership&&membership.policyForAccount(userId,roomId).enabled)){enabled.set(userId,roomId);if(value)renewCall(userId,acceptedSession);}else {enabled.delete(userId);consents.delete(userId);for(const pair of [...priorEdges])if(pair.includes(userId))priorEdges.delete(pair);}refresh(roomId);return policy(userId,roomId,acceptedSession);}
+  function state(userId,roomId,value,acceptedSession) {v.boolean(value,'enabled');if(!roomId)v.fail(403,'JOIN_REQUIRED');store.authorize(roomId,userId);if(membership)membership.setConsent(acceptedSession,value);if(value||(membership&&membership.policyForAccount(userId,roomId).enabled)){const moved=enabled.get(userId)!==roomId;enabled.set(userId,roomId);if(value)renewCall(userId,acceptedSession,moved);}else {enabled.delete(userId);consents.delete(userId);for(const pair of [...priorEdges])if(pair.includes(userId))priorEdges.delete(pair);}refresh(roomId);return policy(userId,roomId,acceptedSession);}
   function leave(userId,roomId){
     if(enabled.get(userId)===roomId){let retained=false;if(membership&&roomId){try{retained=membership.captureRoom(roomId).policyForAccount(userId).enabled;}catch{membership.forgetRoom(roomId);}}if(!retained){enabled.delete(userId);consents.delete(userId);}}
     for(const pair of [...priorEdges])if(pair.includes(userId))priorEdges.delete(pair);
@@ -117,7 +123,7 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
   }
   function signal(userId,roomId,b,acceptedSession) {
     v.record(b);if(b.roomId!==undefined&&b.roomId!==roomId)v.fail(403,'ROOM_MISMATCH','Signal belongs to a different room');const to=v.id(b.to,'to');const current=policy(userId,roomId,acceptedSession),peer=current.peers.find(p=>p.id===to);
-    if(!peer)v.fail(403,'MEDIA_FORBIDDEN','This peer is not eligible for media in your current area');
+    if(!peer||!membership&&!joinedCall(userId,acceptedSession))v.fail(403,'MEDIA_FORBIDDEN','This peer is not eligible for media in your current area');
     const payload={from:userId,roomId,connectionId:v.text(b.connectionId,'connectionId',120)};
     if(membership&&(current.context.kind==='proximity'||b.bubbleId!==undefined)){
       const scope=membership.authorizeP2PSignal(acceptedSession,b);
@@ -137,10 +143,11 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     else v.fail(400,'INVALID_SIGNAL','Supply description, candidate or request');
     emitUser(to,'media-signal',payload);return {ok:true};
   }
-  function authorizeDelivery(s,data){if(!membership)return true;if(data.bubbleId!==undefined)return membership.authorizeDelivery(s,data);try{return membership.policy(s).enabled;}catch{return false;}}
+  function authorizeDelivery(s,data){if(!membership)return joinedCall(s.user_id,s);if(data.bubbleId!==undefined)return membership.authorizeDelivery(s,data);try{return membership.policy(s).enabled;}catch{return false;}}
   function sweep(){
     // Someone whose presence expired never sends a leave; forget their call state.
-    // The explicit-off fallback still keeps their opt-in for a returning tab.
+    // The explicit-off fallback still keeps their account's opt-in, and a
+    // returning tab joins again before it can send or receive signals.
     for(const id of consents.keys())if(!presence.has(`${enabled.get(id)}:${id}`)){consents.delete(id);if(membership)enabled.delete(id);}
     if(membership)for(const result of membership.sweep())if(!result.error)refresh(result.roomId);
   }

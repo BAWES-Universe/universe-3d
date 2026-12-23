@@ -48,3 +48,18 @@ test('Without native proximity, guests never take a nearby call place an account
  assert.deepEqual(peers('a'),['b','c','d']);assert.deepEqual(peers('g1'),['g2','g3']);
  presence.delete('r:d');media.refresh('r');assert.equal(peers('a').filter(id=>id.startsWith('g')).length,1);
 });
+
+test('Without native proximity, only the sessions that joined a call send or receive its signals',()=>{
+ const people=[['a',0],['g',1]],presence=new Map(people.map(([userId,x])=>[`r:${userId}`,{userId,name:userId,roomId:'r',x,z:0,status:'online',moving:false,lastSeen:100}]));
+ const sessions=new Map([['a1','a'],['a2','a'],['g1','g']].map(([token_hash,user_id])=>[token_hash,{token_hash,user_id,current_room_id:'r'}]));
+ const store={room:()=>({scene:{areas:[]},role:'member'}),roomRow:()=>({}),canSeeRoom:()=>true,authorize:()=>({}),isPublicGuest:id=>id==='g',get:(_sql,token)=>sessions.get(token)},sent=[];
+ const media=createMediaPolicy({store,presence,emitUser:(to,event,data)=>{if(event==='media-signal')sent.push({to,data});},now:()=>100}),s=token=>sessions.get(token);
+ const send=(token,to)=>media.signal(s(token).user_id,'r',{to,connectionId:'call',linkId:media.policy(s(token).user_id,'r').peers[0].linkId,request:'offer'},s(token));
+ media.state('a','r',true,s('a1'));media.state('g','r',true,s('g1'));send('g1','a');assert.equal(sent.length,1);
+ assert.equal(media.authorizeDelivery(s('a1'),sent[0].data),true);assert.equal(media.authorizeDelivery(s('a2'),sent[0].data),false);
+ assert.throws(()=>send('a2','g'),error=>error.code==='MEDIA_FORBIDDEN');assert.equal(sent.length,1);
+ media.state('a','r',true,s('a2'));assert.equal(media.authorizeDelivery(s('a2'),sent[0].data),true);send('a2','g');assert.equal(sent.length,2);
+ // Joining a call in another room leaves the first session's opt-in behind.
+ presence.set('q:a',{...presence.get('r:a'),roomId:'q'});s('a2').current_room_id='q';media.state('a','q',true,s('a2'));s('a1').current_room_id='q';
+ assert.equal(media.authorizeDelivery(s('a1'),{}),false);assert.equal(media.authorizeDelivery(s('a2'),{}),true);
+});
