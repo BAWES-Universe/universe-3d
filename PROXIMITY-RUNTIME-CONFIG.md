@@ -61,11 +61,16 @@ for the intended environment before enabling it; do not copy test values.
 | `maxSessionsPerMember` | Live session bound for a single account in a room | Integer from 1 to 16 |
 
 The four capacity bounds apply separately to account holders and to public guests,
-so guests never use up account holders' conversation capacity. The combined worst
-case is twice each value. The bounds limit who can converse nearby, not who can
+so guests never use up account holders' conversation capacity. They also
+apply separately to people in the open room and to people in a quiet or call area,
+so nobody in an area takes a nearby place. The combined worst case is four times
+each value. The bounds limit who can converse nearby, not who can
 enter: a person beyond them still joins the room, without nearby text, voice or
 video until space frees. Meeting, stage and audience areas need no such space and
-still work for that person. The same applies to someone standing beyond
+still work for that person. In each of those calls
+at most four public guests connect at a time, because every participant connects
+to every other one. Further guests see that the call has no space for guests yet,
+and join when one leaves. The same applies to someone standing beyond
 `coordinateLimitWorld`: for that person it works like a quiet area while they
 stay there. They keep their own media consent, and nobody else is affected.
 Meeting, stage and audience areas connect people by the area they stand in, not

@@ -1,15 +1,20 @@
 import {SILENT_MEDIA_MESSAGE} from '../src/media-policy-copy.js';
 import {randomUUID} from 'node:crypto';
 import * as v from './validation.mjs';
+import {sessionPrincipal} from './public-guests.mjs';
 import {createProximityMembershipAuthority,validateProximityMembershipConfig} from './proximity-authority.mjs';
 const inside=(a,p)=>Number.isFinite(a.x)&&Number.isFinite(a.z)&&Math.abs(p.x-a.x)<=a.width/2&&Math.abs(p.z-a.z)<=a.depth/2;
+// Every person in an area call connects to every other one, so a crowd of guests
+// could overload the account holders there. This many guests connect per call;
+// the first ones in keep their place.
+const GUESTS_PER_AREA_CALL=4;
 export function createMediaPolicy({store,presence,emitUser,now,proximityMembershipConfig}) {
   const enabled=new Map(),priorEdges=new Set();let refreshFrame=null;
   // One call between two people in an area. Its ID changes whenever either side
   // opts in again or the area link breaks, so a late signal from an earlier call
   // never reaches the next one. Other people joining do not change it, and
   // neither does another session of the same account coming or going.
-  const callLinks=new Map(),consents=new Map();let consentSequence=0,graphRuns=0;
+  const callLinks=new Map(),consents=new Map(),areaGuests=new Map();let consentSequence=0,graphRuns=0;
   if(proximityMembershipConfig!==undefined)proximityMembershipConfig=validateProximityMembershipConfig(proximityMembershipConfig);
   const membership=proximityMembershipConfig===undefined?null:createProximityMembershipAuthority({config:proximityMembershipConfig,store,presence,now,onInvalidate:notifyUnavailable});
   function notifyUnavailable(roomId){for(const p of presence.values())if(p.roomId===roomId)emitUser(p.userId,'media-policy',{selfId:p.userId,roomId,enabled:false,context:{kind:'none',label:'Media unavailable',canPublish:false,reason:'Current membership authority is unavailable'},peers:[],iceServers:[],proximityAuthorityUnavailable:true,awayPrivacy:awayProjection('unavailable')});}
@@ -18,7 +23,11 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     if(!current)consents.set(userId,{revision:++consentSequence,tokens:new Set([token])});
     // This session was already part of the call, so it may have signals in flight.
     else if(current.tokens.has(token))current.revision=++consentSequence;
-    else current.tokens.add(token);
+    else{
+      // A session that ended can send nothing more.
+      for(const old of current.tokens)if(old&&!sessionPrincipal(store,old,now()))current.tokens.delete(old);
+      current.tokens.add(token);
+    }
   }
   const key=(a,b)=>[a,b].sort().join(':');
   function context(p) {
@@ -30,14 +39,22 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     if(a?.action==='meeting')return {kind:'meeting',label:a.name||'Meeting',canPublish:true,reason:'Everyone in this meeting area can talk',group:a.meetingName||a.id};
     return {kind:'proximity',label:'Nearby conversation',canPublish:!['busy','dnd','invisible'].includes(p.status),reason:['busy','dnd','invisible'].includes(p.status)?'Nearby calls are paused for your current status':p.moving?'Stop near someone to start a conversation':'Nearby stationary players can talk',group:'proximity'};
   }
+  // Guests beyond the bound of their area call, who get no peers for now.
+  function waitingGuests(roomId,players,contexts){
+    const previous=areaGuests.get(roomId),next=new Map(),waiting=new Set();
+    for(const p of players){const c=contexts.get(p.userId);if(!['meeting','stage','audience'].includes(c.kind)||!store.isPublicGuest?.(p.userId))continue;const key=JSON.stringify([c.kind==='meeting',c.group]);if(!next.has(key))next.set(key,[]);next.get(key).push(p.userId);}
+    for(const[key,ids]of next){const old=previous?.get(key)??[],order=[...old.filter(id=>ids.includes(id)),...ids.filter(id=>!old.includes(id))];next.set(key,order);for(const id of order.slice(GUESTS_PER_AREA_CALL))waiting.add(id);}
+    if(next.size)areaGuests.set(roomId,next);else areaGuests.delete(roomId);
+    return waiting;
+  }
   function graph(roomId) {
     graphRuns++;
     const batch=membership?(refreshFrame?.roomId===roomId?refreshFrame.batch:membership.captureRoom(roomId)):null;
     const players=[...presence.values()].filter(p=>p.roomId===roomId&&store.canSeeRoom(store.roomRow(roomId),p.userId)&&now()-p.lastSeen<60000&&(batch?batch.policyForAccount(p.userId).enabled:enabled.get(p.userId)===roomId)).sort((a,b)=>a.userId.localeCompare(b.userId));
     const contexts=new Map(players.map(p=>[p.userId,batch?batch.policyForAccount(p.userId).context:context(p)]));const links=new Map(players.map(p=>[p.userId,[]]));
-    const edges=[];
-    for(let i=0;i<players.length;i++)for(let j=i+1;j<players.length;j++){
-      const a=players[i],b=players[j],ac=contexts.get(a.userId),bc=contexts.get(b.userId),pair=key(a.userId,b.userId);
+    const waiting=waitingGuests(roomId,players,contexts),callers=players.filter(p=>!waiting.has(p.userId)),edges=[];
+    for(let i=0;i<callers.length;i++)for(let j=i+1;j<callers.length;j++){
+      const a=callers[i],b=callers[j],ac=contexts.get(a.userId),bc=contexts.get(b.userId),pair=key(a.userId,b.userId);
       if(ac.kind==='silent'||bc.kind==='silent')continue;
       let sendA=false,sendB=false,priority=0;
       if(ac.kind==='proximity'&&bc.kind==='proximity'){
@@ -58,7 +75,7 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     }
     for(const pair of [...priorEdges])if(players.some(p=>pair.includes(p.userId)))priorEdges.delete(pair);for(const pair of active)priorEdges.add(pair);
     if(calls.size)callLinks.set(roomId,calls);else callLinks.delete(roomId);
-    return {links,contexts};
+    return {links,contexts,waiting};
   }
   const awayProjection=(source,conversationActive=false)=>({protocol:'media-away-v1',source,conversationActive,liveSessionActive:false,liveSessionSupported:false});
   function policy(userId,roomId,acceptedSession) {
@@ -66,8 +83,8 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     store.authorize(roomId,userId);const p=presence.get(`${roomId}:${userId}`);
     const scope=membership?(refreshFrame?.roomId===roomId?(acceptedSession?refreshFrame.batch.policyForSession(acceptedSession):refreshFrame.batch.policyForAccount(userId)):(acceptedSession?membership.policy(acceptedSession):membership.policyForAccount(userId,roomId))):null;
     const localContext=scope?.context??(p?context(p):{kind:'none',label:'Offline',canPublish:false,reason:'Waiting for player presence'});
-    const g=membership&&['proximity','none'].includes(localContext.kind)?{links:new Map()}:refreshFrame?.roomId===roomId?(refreshFrame.graph??=graph(roomId)):graph(roomId);
-    const result={selfId:userId,roomId,enabled:scope?scope.enabled:enabled.get(userId)===roomId,context:localContext,peers:g.links.get(userId)||[],iceServers:[],limits:{proximityParticipants:4,joinDistance:4,leaveDistance:6}};
+    const g=membership&&['proximity','none'].includes(localContext.kind)?{links:new Map(),waiting:new Set()}:refreshFrame?.roomId===roomId?(refreshFrame.graph??=graph(roomId)):graph(roomId);
+    const result={selfId:userId,roomId,enabled:scope?scope.enabled:enabled.get(userId)===roomId,context:g.waiting.has(userId)?{...localContext,canPublish:false,reason:'This call has no more space for guests right now. You will join it when someone leaves.'}:localContext,peers:g.links.get(userId)||[],iceServers:[],limits:{proximityParticipants:4,joinDistance:4,leaveDistance:6}};
     if(scope&&!scope.enabled)result.peers=[];
     if(membership&&result.context.kind==='proximity'){
       const {memberId,bubbleId,membershipRevision,mediaScope,conversationRecipients,transport}=scope;
@@ -88,7 +105,7 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     if(!roomId)return;const previous=refreshFrame,runs=graphRuns;
     try{if(membership)refreshFrame={roomId,batch:membership.captureRoom(roomId),graph:null};for(const p of presence.values())if(p.roomId===roomId&&store.canSeeRoom(store.roomRow(roomId),p.userId))emitUser(p.userId,'media-policy',policy(p.userId,roomId));after?.(refreshFrame?.batch);}
     // Nobody was in a connecting area, so no earlier call may continue.
-    finally{refreshFrame=previous;if(runs===graphRuns)callLinks.delete(roomId);}
+    finally{refreshFrame=previous;if(runs===graphRuns){callLinks.delete(roomId);areaGuests.delete(roomId);}}
   }
   function state(userId,roomId,value,acceptedSession) {v.boolean(value,'enabled');if(!roomId)v.fail(403,'JOIN_REQUIRED');store.authorize(roomId,userId);if(membership)membership.setConsent(acceptedSession,value);if(value||(membership&&membership.policyForAccount(userId,roomId).enabled)){enabled.set(userId,roomId);if(value)renewCall(userId,acceptedSession);}else {enabled.delete(userId);consents.delete(userId);for(const pair of [...priorEdges])if(pair.includes(userId))priorEdges.delete(pair);}refresh(roomId);return policy(userId,roomId,acceptedSession);}
   function leave(userId,roomId){
@@ -125,6 +142,6 @@ export function createMediaPolicy({store,presence,emitUser,now,proximityMembersh
     for(const id of consents.keys())if(!presence.has(`${enabled.get(id)}:${id}`)){consents.delete(id);if(membership)enabled.delete(id);}
     if(membership)for(const result of membership.sweep())if(!result.error)refresh(result.roomId);
   }
-  function close(){membership?.close();enabled.clear();priorEdges.clear();callLinks.clear();consents.clear();}
-  return {captureControlRoom(roomId){return membership.captureRoom(roomId);},controlState(s,connectionId){return membership.controlState(s,connectionId);},controlAction(s,body,fence){return membership.controlAction(s,body,fence);},beginControlledPresence(s){return membership?.beginControlledPresence(s);},authorizeControlledPresence(s,body,fence){membership?.authorizeControlledPresence(s,body,fence);},setControlConnectionLookup(fn){membership?.setControlConnectionLookup(fn);},policy,refresh,state,leave,signal,authorizeDelivery,sweep,close,stats(){return{enabled:enabled.size,consents:consents.size,callLinks:[...callLinks.values()].reduce((n,calls)=>n+calls.size,0)};},proximityTextPolicy(s){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.policy(s);},captureProximityTextRoom(roomId){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.captureRoom(roomId);},assertAdmission(s,roomId){membership?.assertAdmission(s,roomId);}};
+  function close(){membership?.close();enabled.clear();priorEdges.clear();callLinks.clear();consents.clear();areaGuests.clear();}
+  return {captureControlRoom(roomId){return membership.captureRoom(roomId);},controlState(s,connectionId){return membership.controlState(s,connectionId);},controlAction(s,body,fence){return membership.controlAction(s,body,fence);},beginControlledPresence(s){return membership?.beginControlledPresence(s);},authorizeControlledPresence(s,body,fence){membership?.authorizeControlledPresence(s,body,fence);},setControlConnectionLookup(fn){membership?.setControlConnectionLookup(fn);},policy,refresh,state,leave,signal,authorizeDelivery,sweep,close,stats(){return{enabled:enabled.size,consents:consents.size,callSessions:[...consents.values()].reduce((n,c)=>n+c.tokens.size,0),callLinks:[...callLinks.values()].reduce((n,calls)=>n+calls.size,0)};},proximityTextPolicy(s){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.policy(s);},captureProximityTextRoom(roomId){if(!membership)v.fail(503,'PROXIMITY_TEXT_UNAVAILABLE');return membership.captureRoom(roomId);},assertAdmission(s,roomId){membership?.assertAdmission(s,roomId);}};
 }

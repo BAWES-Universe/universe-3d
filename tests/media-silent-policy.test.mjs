@@ -28,7 +28,14 @@ test('Busy blocks proximity only, and remains allowed in a meeting when not in S
 });
 
 test('Expired presence without a leave retains no call state',()=>{
- const f=fixture();assert.deepEqual(f.media.stats(),{enabled:2,consents:2,callLinks:1});
+ const f=fixture();assert.deepEqual(f.media.stats(),{enabled:2,consents:2,callSessions:2,callLinks:1});
  f.media.sweep();assert.equal(f.media.stats().consents,2);
- f.presence.clear();f.media.refresh('r');f.media.sweep();assert.deepEqual(f.media.stats(),{enabled:2,consents:0,callLinks:0});
+ f.presence.clear();f.media.refresh('r');f.media.sweep();assert.deepEqual(f.media.stats(),{enabled:2,consents:0,callSessions:0,callLinks:0});
+});
+
+test('Sessions that ended are not kept with a continuing call',()=>{
+ const live=new Set(['one','two','three']),presence=new Map([['r:a',{userId:'a',name:'a',roomId:'r',x:0,z:0,lastSeen:100}]]);
+ const store={room:()=>({scene:{areas:[area('meeting','meeting')]},role:'member'}),roomRow:()=>({}),canSeeRoom:()=>true,authorize:()=>({}),get:(_sql,token)=>live.has(token)?{token_hash:token,user_id:'a',current_room_id:'r'}:undefined};
+ const media=createMediaPolicy({store,presence,emitUser(){},now:()=>100}),join=token=>media.state('a','r',true,{token_hash:token});
+ join('one');join('two');assert.equal(media.stats().callSessions,2);live.delete('one');live.delete('two');join('three');assert.equal(media.stats().callSessions,1);
 });

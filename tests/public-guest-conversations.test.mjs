@@ -203,6 +203,33 @@ test('Someone beyond the conversation bounds can still talk in a meeting area, a
  await move(2,6);const near=await media(2);assert.equal(near.context.kind,'proximity');assert.equal(near.enabled,true);assert.equal(typeof near.proximityMembership.memberId,'string');
 });
 
+test('People in a meeting area never take the nearby places of people in the open room',async t=>{
+ const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),calls=[],arrivals=[];for(let i=0;i<4;i++)calls.push(as(f,(await guest(f)).cookie));
+ const room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:0,width:8,depth:4,action:'meeting'});f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');
+ const media=async i=>(await calls[i]('/api/media')).data,move=async(i,z)=>{f.advance(1000);const r=await calls[i]('/api/presence','POST',movement('commons',arrivals[i],{z}));assert.equal(r.status,200,r.text);};
+ for(const i of [0,1,2,3]){const r=await calls[i]('/api/rooms/commons/join','POST',{});assert.equal(r.status,200,r.text);arrivals.push(r.data.arrival);if(i<2)await move(i,0);}
+ for(const i of [0,1])assert.equal((await media(i)).context.kind,'meeting');
+ const [c,d]=[await media(2),await media(3)];for(const p of [c,d])assert.equal(p.context.kind,'proximity');assert.equal(c.proximityMembership.conversationRecipients.length,1);
+ // Walking back into a full open room waits for a place and takes nobody's.
+ await move(0,6);assert.equal((await media(0)).context.label,'Conversations full');
+ for(const [i,p]of [[2,c],[3,d]])assert.equal((await media(i)).proximityMembership.memberId,p.proximityMembership.memberId);
+});
+
+test('A crowd of guests cannot overload a meeting call; the first four stay and the next joins when one leaves',async t=>{
+ const f=await fixture(t,{proximity:true}),signed=await owner(f),o=as(f,signed.cookie),guests=[];
+ const room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:4,width:20,depth:12,action:'meeting'});f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');
+ const join=async call=>{const r=await call('/api/rooms/commons/join','POST',{});assert.equal(r.status,200,r.text);const s=await call('/api/media/state','POST',{roomId:'commons',enabled:true});assert.equal(s.status,200,s.text);assert.equal(s.data.context.kind,'meeting');};
+ for(let i=0;i<5;i++){const g=await guest(f),call=as(f,g.cookie);guests.push({id:g.user.id,call});await join(call);}await join(o);
+ const media=async call=>(await call('/api/media')).data,ids=p=>p.peers.map(p=>p.id).sort(),first=guests.slice(0,4).map(g=>g.id).sort();
+ assert.deepEqual(ids(await media(o)),first);
+ const last=await media(guests[4].call);assert.deepEqual(last.peers,[]);assert.equal(last.enabled,true);assert.equal(last.context.canPublish,false);assert.match(last.context.reason,/no more space for guests/);
+ assert.equal((await guests[4].call('/api/media/signal','POST',{roomId:'commons',to:signed.data.user.id,connectionId:'call',request:'offer'})).status,403);
+ assert.equal((await media(guests[0].call)).context.canPublish,true);
+ assert.equal((await guests[1].call('/api/media/state','POST',{roomId:'commons',enabled:false})).status,200);
+ assert.deepEqual(ids(await media(o)),guests.filter((_,i)=>i!==1).map(g=>g.id).sort());assert.equal((await media(guests[4].call)).context.canPublish,true);
+ assert.equal((await guests[1].call('/api/media/state','POST',{roomId:'commons',enabled:true})).status,200);assert.deepEqual((await media(guests[1].call)).peers,[]);
+});
+
 test('A guest removed from another room never counts against account holders before that room refreshes',async t=>{
  const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),a=await guest(f),signed=await owner(f),o=as(f,signed.cookie);
  assert.equal((await as(f,a.cookie)('/api/rooms/studio/join','POST',{})).status,200);

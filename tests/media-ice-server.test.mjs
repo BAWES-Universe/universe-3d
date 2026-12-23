@@ -528,3 +528,19 @@ test('createGameServer factory never inherits ambient operator ICE environment',
   const call=async(path,body)=>{const r=await fetch(`http://127.0.0.1:${port}`+path,{method:'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(body)});if(r.headers.get('set-cookie'))cookie=r.headers.get('set-cookie').split(';')[0];assert.equal(r.ok,true);return r.json();};
   await call('/api/session',{name:'Factory fixture',woka:1});await call('/api/rooms/commons/join',{});const p=await call('/api/media/state',{enabled:true});const issued=await call('/api/media/ice',bodyFor(p.iceScope));assert.equal(issued.transport,'host-only');assert.deepEqual(issued.iceServers,[]);
 });
+
+test('a guest gets relay access only with someone to call, for at most an hour; account holders are unchanged', () => {
+  const {config} = relayConfig({MEDIA_ICE_TTL_SECONDS:'14400', MEDIA_ICE_RENEWAL_SECONDS:'10800'});
+  const f = unitFixture({config, areas:[{id:'table',action:'meeting',x:0,z:0,width:8,depth:8}]}), g = f.add('guest-a');
+  for (const s of [g, f.s]) s.expires_at = f.time + 86_400_000;
+  const hasRelay = r => r.iceServers.some(server => server.credential), issue = s => f.ice.issue(s, bodyFor(f.policy(s).iceScope));
+  const alone = f.optIn(g), waiting = issue(g);
+  assert.equal(alone.context.kind, 'meeting'); assert.equal(waiting.transport, 'stun-configured'); assert.equal(hasRelay(waiting), false);
+  f.optIn(f.s); const together = f.policy(g), result = issue(g);
+  assert.equal(together.peers.length, 1); assert.notEqual(together.iceScope, alone.iceScope); assert.equal(f.policy(g).iceScope, together.iceScope);
+  assert.equal(result.transport, 'relay-configured'); assert.equal(hasRelay(result), true);
+  assert(result.expiresAt - result.issuedAt <= 3_600_000); assert(result.renewAt < result.expiresAt);
+  assert.throws(() => f.ice.issue(g, bodyFor(alone.iceScope)), isFailure(403, 'ICE_SCOPE_FORBIDDEN'));
+  const scope = f.policy(f.s).iceScope; f.optIn(g, false); assert.equal(f.policy(f.s).iceScope, scope);
+  const own = issue(f.s); assert.equal(hasRelay(own), true); assert(own.expiresAt - own.issuedAt > 3_600_000);
+});

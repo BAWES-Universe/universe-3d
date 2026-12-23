@@ -10,6 +10,7 @@ Only normal `server.mjs` calls `readIceRelayConfig(process.env)`. `createGameSer
 - `MEDIA_TURN_URLS`: optional comma-separated `turn:` / `turns:` URLs
 - `MEDIA_TURN_SHARED_SECRET`: server-only 32–512 character secret, required with TURN URLs; no static username/password fallback
 - `MEDIA_ICE_TTL_SECONDS`: default 14400 (4h), integer 60–14400
+- A public guest's configuration lasts at most one hour, whatever the TTL. It includes relay credentials only once the guest has someone to call; until then the guest gets the STUN or host-only configuration, and the first peer changes the scope. An issued relay credential cannot be revoked, so it stays usable until it expires. Limit bandwidth and allocations per user on the relay itself
 - `MEDIA_ICE_RENEWAL_SECONDS`: default 75% of TTL (3h for default TTL), integer at least 30 and at least 15 seconds before expiry
 
 Rejects malformed protocols, userinfo, paths, fragments, whitespace, invalid hosts/ports, STUN queries, unsupported TURN query parameters, insecure UDP under `turns:`, oversized/empty URL lists, unmatched secret/URLs, and static `MEDIA_TURN_USERNAME` / `MEDIA_TURN_PASSWORD` inputs. Supported URL hosts are ASCII DNS, IPv4, or bracketed IPv6. Up to eight URLs per class. The adapter intentionally validates more strictly than the pinned source.

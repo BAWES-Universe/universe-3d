@@ -49,10 +49,11 @@ export function createProximityMembershipAuthority({config:input,store,presence,
   const config=validateProximityMembershipConfig(input);
   invariant(store&&presence instanceof Map&&typeof now==='function','AUTHORITY_REQUIRED');
   const epoch=randomUUID();
-  // Account holders and public guests each get the configured bounds, enforced
-  // by capacityFor. The model must hold both groups at once: exceeding its
-  // bounds would invalidate the whole room.
-  const bounds=Object.fromEntries(['maxRooms','maxMembersPerRoom','maxAccounts','maxMemberships'].map(key=>[key,config[key]*2]));
+  // Account holders and public guests each get the configured bounds, and so do
+  // people in the open room and people in a quiet or call area, so nobody in an
+  // area takes a nearby place. capacityFor enforces the four groups. The model
+  // must hold them all at once: exceeding its bounds would invalidate the room.
+  const bounds=Object.fromEntries(['maxRooms','maxMembersPerRoom','maxAccounts','maxMemberships'].map(key=>[key,config[key]*4]));
   const model=createBubbleModel({config:{...config,...bounds},epoch});
   const admissions=new Map(),grants=new Map(),contexts=new Map(),scopes=new Map();
   const controls=createParticipantControlState({config,model,presence});
@@ -79,21 +80,21 @@ export function createProximityMembershipAuthority({config:input,store,presence,
   // Checked on every sync, so a late presence renewal cannot overfill the model.
   function capacityFor(roomId){
     const groups=new Map();
-    const group=guest=>{
-      if(groups.has(guest))return groups.get(guest);
+    const group=(guest,area)=>{
+      const key=`${guest}:${area}`;if(groups.has(key))return groups.get(key);
       const accounts=new Set();let rooms=0,memberships=0;
       for(const[id,records]of admissions){
         if(id===roomId)continue;
         // The class recorded at admission: a guest removed since then is still
         // in the model until that room syncs, and never becomes an account.
-        const ids=[...records].filter(([,record])=>record.guest===guest&&!record.overflow).map(([accountId])=>accountId);
+        const ids=[...records].filter(([,record])=>record.guest===guest&&record.area===area&&!record.overflow).map(([accountId])=>accountId);
         if(ids.length)rooms++;
         memberships+=ids.length;for(const accountId of ids)accounts.add(accountId);
       }
-      const value={accounts,rooms,memberships,members:0};groups.set(guest,value);return value;
+      const value={accounts,rooms,memberships,members:0};groups.set(key,value);return value;
     };
-    return accountId=>{
-      const g=group(store.isPublicGuest(accountId));
+    return (accountId,area)=>{
+      const g=group(store.isPublicGuest(accountId),area);
       if(g.members>=config.maxMembersPerRoom||g.rooms>=config.maxRooms||g.memberships>=config.maxMemberships||!g.accounts.has(accountId)&&g.accounts.size>=config.maxAccounts)return false;
       g.members++;g.memberships++;g.accounts.add(accountId);return true;
     };
@@ -110,9 +111,9 @@ export function createProximityMembershipAuthority({config:input,store,presence,
       const members=[],admit=capacityFor(roomId),guests=guestSessionsInRoom(store,roomId,at);
       const limit=config.coordinateLimitWorld,clamp=value=>Math.min(limit,Math.max(-limit,value));
       // People already in the conversation service keep their place.
-      const seated=accountId=>old.get(accountId)?.overflow===false;
+      const inArea=p=>contextFor({scene,role:null},p).kind!=='proximity',seated=p=>{const a=old.get(p.userId);return a?.overflow===false&&a.area===inArea(p);};
       const present=[...presence].filter(([key,p])=>p.roomId===roomId&&key===`${roomId}:${p.userId}`);
-      for(const[,p]of [...present.filter(([,p])=>seated(p.userId)),...present.filter(([,p])=>!seated(p.userId))]){
+      for(const[,p]of [...present.filter(([,p])=>seated(p)),...present.filter(([,p])=>!seated(p))]){
         const accountId=p.userId,user=store.user(accountId);
         if(!user||!store.canSeeRoom(row,accountId))continue;
         integer(p.lastSeen,'lastSeen');invariant(p.lastSeen<=at,'FUTURE_PRESENCE');
@@ -129,10 +130,10 @@ export function createProximityMembershipAuthority({config:input,store,presence,
         const placed=contextFor({scene,role},p,user.status),x=clamp(p.x),z=clamp(p.z);
         const context=placed.kind==='proximity'&&(x!==p.x||z!==p.z)?{...OUT_OF_RANGE}:placed,status=sourceStatus(user.status);
         invariant(status,'INVALID_status');
-        const previous=old.get(accountId),overflow=!admit(accountId);
+        const previous=old.get(accountId),area=placed.kind!=='proximity',overflow=!admit(accountId,area);
         const continuous=previous&&at-previous.lastSeen<config.memberTtlMs&&[...tokens].some(token=>previous.tokens.has(token));
         const admissionId=continuous?previous.admissionId:`${epoch}:admission:${integer(++sequence,'sequence',1)}`;
-        next.set(accountId,{admissionId,tokens,lastSeen:p.lastSeen,guest,overflow});nextContexts.set(accountId,overflow&&placed.kind==='proximity'?{...FULL}:context);
+        next.set(accountId,{admissionId,tokens,lastSeen:p.lastSeen,guest,area,overflow});nextContexts.set(accountId,overflow&&!area?{...FULL}:context);
         if(overflow)continue;
         const mediaConsent=[...tokens].some(token=>{const g=grants.get(token);return g?.roomId===roomId&&g.accountId===accountId&&g.admissionId===admissionId;});
         members.push({accountId,admissionId,name:user.name??'Player',x,z,moving:p.moving,lastSeenMs:p.lastSeen,status,context:{kind:context.kind==='proximity'?'proximity':'silent'},mediaConsent,canPublish:context.canPublish===true,followLeaderId:null});
