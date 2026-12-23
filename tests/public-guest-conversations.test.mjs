@@ -157,7 +157,7 @@ test('A late signal from an earlier meeting call never reaches the call that rep
  const refused=async linkId=>{const r=await offer(linkId);assert.equal(r.status,403);assert.equal(r.data.code,'STALE_CALL_LINK');};
  const stream=await events(t,f,people[1]);await consent(a);await consent(b);
  const first=await link(a,people[1]);assert.equal(typeof first,'string');assert.equal(await link(b,people[0]),first);
- assert.equal((await offer(first)).status,200);assert.equal((await stream.wait(e=>e.event==='media-signal')).data.linkId,first);await refused(undefined);
+ assert.equal((await offer(first)).status,200);assert.equal((await stream.wait(e=>e.event==='media-signal')).data.linkId,first);const old=await offer(undefined);assert.equal(old.status,403);assert.equal(old.data.code,'CALL_LINK_REQUIRED');
  // Someone else joining or leaving never interrupts the pair's call.
  await consent(c);assert.notEqual(await link(c,people[0]),first);await consent(c,false);assert.equal(await link(a,people[1]),first);
  // Leaving and joining again.
@@ -169,6 +169,38 @@ test('A late signal from an earlier meeting call never reaches the call that rep
  // The area disappears for everyone at once, then returns.
  const edit=areas=>{f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify({...room,areas}),'commons');};
  edit([]);await move(5.5);edit(room.areas);await move(6);await refused(fourth);assert.equal((await offer(await link(a,people[1]))).status,200);
+});
+
+test('Another session of the same account joining or leaving never interrupts a meeting call',async t=>{
+ const f=await fixture(t,{proximity:true}),one=await owner(f),two=await owner(f),peer=await guest(f),[a,a2,b]=[one,two,peer].map(p=>as(f,p.cookie));assert.notEqual(one.cookie,two.cookie);
+ const room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:6,width:8,depth:4,action:'meeting'});f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');
+ for(const call of [a,a2,b])assert.equal((await call('/api/rooms/commons/join','POST',{})).status,200);
+ const consent=async(call,enabled=true)=>assert.equal((await call('/api/media/state','POST',{roomId:'commons',enabled})).status,200),link=async()=>(await b('/api/media')).data.peers[0]?.linkId;
+ await consent(a);await consent(b);const first=await link();assert.equal(typeof first,'string');
+ await consent(a2);assert.equal(await link(),first);await consent(a2,false);assert.equal(await link(),first);
+ assert.equal((await a('/api/media')).data.peers[0].linkId,first);assert.deepEqual((await a2('/api/media')).data.peers,[]);
+ // The second session may still have signals in flight from its earlier turn.
+ await consent(a2);const second=await link();assert.notEqual(second,first);
+ await consent(a2,false);await consent(a,false);assert.equal(await link(),undefined);await consent(a);assert(![undefined,first,second].includes(await link()));
+});
+
+test('Someone beyond the conversation bounds can still talk in a meeting area, and keeps consent when space frees',async t=>{
+ const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),people=[await guest(f),await guest(f),await guest(f),await guest(f)],calls=people.map(p=>as(f,p.cookie)),arrivals=[];
+ const room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:0,width:8,depth:4,action:'meeting'});f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');
+ for(const call of calls){const r=await call('/api/rooms/commons/join','POST',{});assert.equal(r.status,200,r.text);arrivals.push(r.data.arrival);}
+ const media=async i=>(await calls[i]('/api/media')).data,consent=i=>calls[i]('/api/media/state','POST',{roomId:'commons',enabled:true}),move=async(i,z)=>{f.advance(1000);const r=await calls[i]('/api/presence','POST',movement('commons',arrivals[i],{z}));assert.equal(r.status,200,r.text);};
+ assert.equal((await media(2)).context.label,'Conversations full');assert.equal((await consent(2)).data.code,'MEMBERSHIP_REQUIRED');
+ for(const i of [2,3]){await move(i,0);assert.equal((await media(i)).context.kind,'meeting');assert.equal((await consent(i)).status,200);}
+ const [c,d]=[await media(2),await media(3)];assert.equal(c.enabled,true);assert.deepEqual(c.peers.map(p=>p.id),[people[3].user.id]);assert(c.iceScope);
+ assert.equal((await calls[2]('/api/media/signal','POST',{roomId:'commons',to:people[3].user.id,connectionId:'call',linkId:d.peers[0].linkId,request:'offer'})).status,200);
+ // The people who hold the two nearby places are unaffected.
+ for(const i of [0,1])assert.equal((await media(i)).context.kind,'proximity');
+ // Back in the open room there is still no nearby space for them.
+ await move(3,6);const outside=await media(3);assert.equal(outside.context.label,'Conversations full');assert.equal(outside.peers.length,0);assert.equal(outside.iceScope,undefined);assert.equal(outside.proximityMembership,undefined);
+ await move(3,0);const linkId=(await media(2)).peers[0].linkId;
+ assert.equal((await calls[0]('/api/rooms/commons/leave','POST',{})).status,200);
+ const after=await media(2);assert.equal(after.enabled,true);assert.equal(after.peers[0].linkId,linkId);
+ await move(2,6);const near=await media(2);assert.equal(near.context.kind,'proximity');assert.equal(near.enabled,true);assert.equal(typeof near.proximityMembership.memberId,'string');
 });
 
 test('A guest removed from another room never counts against account holders before that room refreshes',async t=>{

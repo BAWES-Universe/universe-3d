@@ -22,7 +22,7 @@ Only proximity membership/grouping is replaced. Meeting/stage/audience media top
 
 `createProximityMembershipAuthority({config,store,presence,now,onInvalidate})` is server-only:
 
-- `assertAdmission(acceptedSession, roomId)`: checks access and `maxSessionsPerMember` before room-join mutation. An excess session returns 429 without corrupting established membership. The other capacity bounds never refuse a join: `refresh` leaves people beyond them out of the conversation service until space frees, and keeps those already in it
+- `assertAdmission(acceptedSession, roomId)`: checks access and `maxSessionsPerMember` before room-join mutation. An excess session returns 429 without corrupting established membership. The other capacity bounds never refuse a join: `refresh` leaves people beyond them out of the nearby conversation service until space frees, and keeps those already in it. Meeting, stage and audience areas need no space there, so they still work for them
 - `policy(acceptedSession)`: rereads current SQLite session, room ACL, user status, and fresh canonical presence; never accepts room/account/context overrides from a request body
 - `setConsent(acceptedSession, boolean)`: binds a media grant to that specific current session and aggregate admission generation
 - `authorizeP2PSignal(acceptedSession, envelope)`: rechecks current authority, both identities, room/bubble, transport intent, AV scope, and actor's own consent

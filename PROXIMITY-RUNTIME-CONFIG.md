@@ -62,13 +62,15 @@ for the intended environment before enabling it; do not copy test values.
 
 The four capacity bounds apply separately to account holders and to public guests,
 so guests never use up account holders' conversation capacity. The combined worst
-case is twice each value. The bounds limit who can converse, not who can enter:
-a person beyond them still joins the room, without nearby text, voice or video
-until space frees. The same applies to someone standing beyond
+case is twice each value. The bounds limit who can converse nearby, not who can
+enter: a person beyond them still joins the room, without nearby text, voice or
+video until space frees. Meeting, stage and audience areas need no such space and
+still work for that person. The same applies to someone standing beyond
 `coordinateLimitWorld`: for that person it works like a quiet area while they
 stay there. They keep their own media consent, and nobody else is affected.
 Meeting, stage and audience areas connect people by the area they stand in, not
-by distance, so they keep working beyond the limit under their own rules. Set the
+by distance, so they also keep working beyond the coordinate limit under their
+own rules. Set the
 limit at least as wide as the rooms people can walk in. Arrival placement is a
 separate rule that everyone shares, so a guest can still occupy the position an
 account holder would arrive at.
