@@ -53,8 +53,8 @@ function unitFixture({config = relayConfig().config, areas = [], role = 'owner'}
     return s;
   }
   const s = add();
-  const policy = (session = s) => ice.decorate(session, media.policy(session.user_id, session.current_room_id));
-  const optIn = (session = s, enabled = true) => {ice.optIn(session, enabled); media.state(session.user_id, session.current_room_id, enabled); return policy(session);};
+  const policy = (session = s) => ice.decorate(session, media.policy(session.user_id, session.current_room_id, session));
+  const optIn = (session = s, enabled = true) => {ice.optIn(session, enabled); media.state(session.user_id, session.current_room_id, enabled, session); return policy(session);};
   return {ice, media, store, records, presence, s, add, policy, optIn, config,
     get time() {return time;}, advance(ms) {time += ms;}, hide() {visible = false;},
     move(fields, session = s) {Object.assign(presence.get(`${session.current_room_id}:${session.user_id}`), fields);},

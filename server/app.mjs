@@ -223,7 +223,7 @@ export function createGameServer({ buildInfo = null, database = ':memory:', seed
       const session=sessionPrincipal(store,token,now());
       if(!session || session.user_id!==userId || session.current_room_id!==data.roomId)continue;
       if(event==='media-signal'&&!media.authorizeDelivery(session,data))continue;
-      const scoped=event==='media-policy'&&proximityMembershipConfig!==undefined&&data.roomId&&!data.proximityAuthorityUnavailable?media.policy(userId,data.roomId,session):data;
+      const scoped=event==='media-policy'&&data.roomId&&!data.proximityAuthorityUnavailable?media.policy(userId,data.roomId,session):data;
       for(const client of clients)sse(client.res,event,event==='media-policy'?ice.decorate(session,scoped):data);
     }
   }

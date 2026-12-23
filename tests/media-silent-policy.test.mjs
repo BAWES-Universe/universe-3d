@@ -28,9 +28,13 @@ test('Busy blocks proximity only, and remains allowed in a meeting when not in S
 });
 
 test('Expired presence without a leave retains no call state',()=>{
- const f=fixture();assert.deepEqual(f.media.stats(),{enabled:2,consents:2,callSessions:2,callLinks:1});
+ const f=fixture();assert.deepEqual(f.media.stats(),{consents:2,callSessions:2,callLinks:1});
  f.media.sweep();assert.equal(f.media.stats().consents,2);
- f.presence.clear();f.media.refresh('r');f.media.sweep();assert.deepEqual(f.media.stats(),{enabled:2,consents:0,callSessions:0,callLinks:0});
+ f.presence.clear();f.media.refresh('r');f.media.sweep();assert.deepEqual(f.media.stats(),{consents:0,callSessions:0,callLinks:0});
+ // A tab that returns later learns it is no longer in the call, and can join again.
+ for(const id of ['a','b'])f.presence.set(`r:${id}`,{userId:id,name:id,roomId:'r',x:id==='a'?2:3,z:0,status:'online',moving:false,lastSeen:100});
+ const back=f.media.policy('a','r');assert.equal(back.enabled,false);assert.deepEqual(back.peers,[]);
+ f.media.state('a','r',true);f.media.state('b','r',true);assert.equal(f.media.policy('a','r').peers.length,1);
 });
 
 test('Sessions that ended are not kept with a continuing call',()=>{
@@ -55,11 +59,13 @@ test('Without native proximity, only the sessions that joined a call send or rec
  const store={room:()=>({scene:{areas:[]},role:'member'}),roomRow:()=>({}),canSeeRoom:()=>true,authorize:()=>({}),isPublicGuest:id=>id==='g',get:(_sql,token)=>sessions.get(token)},sent=[];
  const media=createMediaPolicy({store,presence,emitUser:(to,event,data)=>{if(event==='media-signal')sent.push({to,data});},now:()=>100}),s=token=>sessions.get(token);
  const send=(token,to)=>media.signal(s(token).user_id,'r',{to,connectionId:'call',linkId:media.policy(s(token).user_id,'r').peers[0].linkId,request:'offer'},s(token));
+ const seen=token=>{const p=media.policy(s(token).user_id,'r',s(token));return[p.enabled,p.peers.length];};
  media.state('a','r',true,s('a1'));media.state('g','r',true,s('g1'));send('g1','a');assert.equal(sent.length,1);
  assert.equal(media.authorizeDelivery(s('a1'),sent[0].data),true);assert.equal(media.authorizeDelivery(s('a2'),sent[0].data),false);
+ assert.deepEqual(seen('a1'),[true,1]);assert.deepEqual(seen('a2'),[false,0]);
  assert.throws(()=>send('a2','g'),error=>error.code==='MEDIA_FORBIDDEN');assert.equal(sent.length,1);
  media.state('a','r',true,s('a2'));assert.equal(media.authorizeDelivery(s('a2'),sent[0].data),true);send('a2','g');assert.equal(sent.length,2);
- // Joining a call in another room leaves the first session's opt-in behind.
+ // A session that has not joined sees no call. An opt-in counts only in its own room.
  presence.set('q:a',{...presence.get('r:a'),roomId:'q'});s('a2').current_room_id='q';media.state('a','q',true,s('a2'));s('a1').current_room_id='q';
  assert.equal(media.authorizeDelivery(s('a1'),{}),false);assert.equal(media.authorizeDelivery(s('a2'),{}),true);
 });

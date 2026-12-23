@@ -184,6 +184,17 @@ test('Another session of the same account joining or leaving never interrupts a 
  await consent(a2,false);await consent(a,false);assert.equal(await link(),undefined);await consent(a);assert(![undefined,first,second].includes(await link()));
 });
 
+for(const proximity of [true,false])test(`One account in calls in two rooms: ending either call never touches the other (native proximity ${proximity?'on':'off'})`,async t=>{
+ const f=await fixture(t,{proximity}),people=[await owner(f),await owner(f),await guest(f),await guest(f)],[a,a2,b,c]=people.map(p=>as(f,p.cookie)),room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:6,width:8,depth:4,action:'meeting'});
+ for(const id of ['commons','studio'])f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),id);
+ const join=async(call,id)=>{assert.equal((await call(`/api/rooms/${id}/join`,'POST',{})).status,200);await consent(call,id);},consent=async(call,roomId,enabled=true)=>assert.equal((await call('/api/media/state','POST',{roomId,enabled})).status,200),link=async call=>(await call('/api/media')).data.peers[0]?.linkId;
+ await join(a,'commons');await join(b,'commons');const first=await link(b);assert.equal(typeof first,'string');
+ await join(a2,'studio');await join(c,'studio');const second=await link(c);assert.equal(typeof second,'string');assert.equal(await link(b),first);
+ await consent(a2,'studio',false);assert.equal(await link(c),undefined);assert.equal(await link(b),first);assert.equal(await link(a),first);
+ await consent(a2,'studio');const third=await link(c);assert.equal((await a('/api/rooms/commons/leave','POST',{})).status,200);assert.equal(await link(b),undefined);assert.equal(await link(c),third);
+ assert.equal((await a2('/api/media/signal','POST',{roomId:'studio',to:people[3].user.id,connectionId:'call',linkId:third,request:'offer'})).status,200);
+});
+
 test('Someone beyond the conversation bounds can still talk in a meeting area, and keeps consent when space frees',async t=>{
  const f=await fixture(t,{proximity:{membershipCeiling:2,maxRooms:1,maxMembersPerRoom:2,maxAccounts:2,maxMemberships:2}}),people=[await guest(f),await guest(f),await guest(f),await guest(f)],calls=people.map(p=>as(f,p.cookie)),arrivals=[];
  const room=structuredClone(scene);room.areas.push({id:'table',name:'Table',x:0,z:0,width:8,depth:4,action:'meeting'});f.app.store.run('UPDATE rooms SET scene=? WHERE id=?',JSON.stringify(room),'commons');
